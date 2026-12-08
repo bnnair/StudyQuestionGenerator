@@ -27,6 +27,7 @@ class Settings:
     model: str = field(default_factory=lambda: _env("QG_MODEL", "auto"))  # "auto" lets the hub route
     vision_model: str = field(default_factory=lambda: _env("QG_VISION_MODEL", "auto"))
     school_name: str = field(default_factory=lambda: _env("QG_SCHOOL_NAME", ""))
+    term: str = field(default_factory=lambda: _env("QG_TERM", ""))  # default term folder; "" = the first
     # background writer (qgapp/worker.py)
     auto_build: bool = True        # keep reading chapters and filling the question bank
     bank_per_point: int = 3        # aim for this many questions per key point, per question type

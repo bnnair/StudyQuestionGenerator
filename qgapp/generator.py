@@ -262,7 +262,7 @@ def _cover_section(llm: LLM, material: str, plan: SectionPlan, opts: PaperOption
             try:
                 got, heads = _ask_sections(llm, material, [sub], opts, avoid, _targets_text(batch, points))
             except LLMError as e:
-                log.warning("batch failed: %s", e)
+                log.warning("A batch of %s questions could not be written (%s); will retry it", plan.qtype, e)
                 missing += batch
                 continue
             heading = heading or heads.get(plan.key, "")
@@ -471,11 +471,12 @@ def build_bank(llm: LLM, chapter: ChapterData, subject: str, subject_images: lis
     material = _material([chapter])
     if not material.strip():
         raise LLMError("The chapter has no readable text.")
+    term = bank.term_of(chapter.source)
     points = key_points(llm, [chapter], opts, progress)
     for t in types:
         name = t.heading or (BY_KEY[t.qtype].label if t.qtype in BY_KEY else t.key)
         cap = bank_target(t.qtype, len(points), target, per_point)
-        have = bank.list_questions([chapter.id], opts.language, {chapter.id: chapter.fingerprint})
+        have = bank.list_questions([chapter.id], opts.language, {chapter.id: chapter.fingerprint}, term)
         mine = [r for r in have if r["qtype"] == t.qtype and r["heading"] == (t.heading if t.qtype == "custom" else "")]
         need = cap - len(mine)
         if need <= 0:
@@ -504,7 +505,7 @@ def build_bank(llm: LLM, chapter: ChapterData, subject: str, subject_images: lis
             items, heading = got.get(t.key, []), heads.get(t.key, "")
         bank.save_heading(opts.language, t.qtype if t.qtype != "custom" else f"custom:{t.heading}", heading)
         added[name] = bank.add(chapter.id, chapter.title, subject, opts.language, t.qtype, t.heading, items,
-                               chapter.fingerprint)
+                               chapter.fingerprint, term)
     return added
 
 
@@ -516,6 +517,8 @@ def paper_from_bank(chapters: list[ChapterData], plans: list[SectionPlan], opts:
     rng = random.Random()
     ids = [c.id for c in chapters]
     fps = {c.id: c.fingerprint for c in chapters}
+    terms = {bank.term_of(c.source) for c in chapters}
+    term = terms.pop() if len(terms) == 1 else None      # only questions banked for this term
     items: dict[str, list] = {p.key: [] for p in plans}
     warnings: list[str] = []
     all_points: list[str] = []
@@ -529,7 +532,7 @@ def paper_from_bank(chapters: list[ChapterData], plans: list[SectionPlan], opts:
             offset = len(all_points)
             all_points += pts
             got = bank.pick_covering(c.id, opts.language, [(p.qtype, p.heading) for p in cov_plans], len(pts),
-                                     per_chapter, rng, fps)
+                                     per_chapter, rng, fps, term)
             for p in cov_plans:
                 for it in got[(p.qtype, p.heading)]:
                     it["kp"] = [offset + n for n in it.get("kp", [])]
@@ -537,7 +540,7 @@ def paper_from_bank(chapters: list[ChapterData], plans: list[SectionPlan], opts:
     for p in plans:
         if p in cov_plans or p.count <= 0:
             continue
-        items[p.key] = bank.pick(ids, opts.language, p.qtype, p.heading, p.count, rng=rng, fps=fps)
+        items[p.key] = bank.pick(ids, opts.language, p.qtype, p.heading, p.count, rng=rng, fps=fps, term=term)
         if not cov_plans:
             for it in items[p.key]:
                 it.pop("kp", None)
@@ -559,7 +562,7 @@ def paper_from_bank(chapters: list[ChapterData], plans: list[SectionPlan], opts:
     bank.mark_used([it["bank_id"] for s in sections for it in s["items"] if "bank_id" in it])
     return {
         "title": opts.title, "subject": opts.subject, "std": opts.std, "language": opts.language,
-        "chapters": [c.title for c in chapters], "chapter_ids": ids, "chapter_fps": fps,
+        "chapters": [c.title for c in chapters], "chapter_ids": ids, "chapter_fps": fps, "term": term,
         "created": datetime.now().strftime("%Y-%m-%d %H:%M"), "source": "bank",
         "options": asdict(opts), "plans": [asdict(p) for p in final_plans],
         "sections": sections, "warnings": warnings, "seed": rng.randint(1, 10**6),
@@ -575,7 +578,7 @@ def repick_section(paper: dict, key: str) -> dict:
     current = {it.get("bank_id") for it in (sec["items"] if sec else [])}
     new = bank.pick(paper["chapter_ids"], paper["language"], plan.qtype, plan.heading,
                     max(plan.count, len(current)), exclude={i for i in current if i},
-                    fps=paper.get("chapter_fps"))
+                    fps=paper.get("chapter_fps"), term=paper.get("term"))
     if new and sec:
         if not paper.get("coverage"):
             for it in new:

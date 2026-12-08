@@ -7,8 +7,9 @@ import random
 import sqlite3
 from contextlib import closing
 from datetime import datetime
+from pathlib import Path
 
-from .settings import DATA_DIR
+from .settings import CACHE_DIR, DATA_DIR
 
 DB_FILE = DATA_DIR / "question_bank.sqlite"
 
@@ -26,7 +27,8 @@ CREATE TABLE IF NOT EXISTS questions (
     created       TEXT NOT NULL,
     used          INTEGER NOT NULL DEFAULT 0,
     last_used     TEXT,
-    source_fp     TEXT NOT NULL DEFAULT ''  -- size-mtime of the PDF the question was written from
+    source_fp     TEXT NOT NULL DEFAULT '', -- size-mtime of the PDF the question was written from
+    term          TEXT NOT NULL DEFAULT ''  -- term folder of the chapter, e.g. 'FirstHalf'
 );
 CREATE INDEX IF NOT EXISTS ix_q ON questions (chapter_id, language, qtype, heading);
 CREATE TABLE IF NOT EXISTS headings (language TEXT, qtype TEXT, text TEXT, PRIMARY KEY (language, qtype));
@@ -64,7 +66,28 @@ def _connect() -> sqlite3.Connection:
     cols = {r["name"] for r in con.execute("PRAGMA table_info(questions)")}
     if "source_fp" not in cols:  # databases made before PDF-change tracking
         con.execute("ALTER TABLE questions ADD COLUMN source_fp TEXT NOT NULL DEFAULT ''")
+    if "term" not in cols:       # databases made before questions were tagged with their term
+        con.execute("ALTER TABLE questions ADD COLUMN term TEXT NOT NULL DEFAULT ''")
+    con.execute("CREATE INDEX IF NOT EXISTS ix_term ON questions (term, language)")
+    _backfill_terms(con)
+    con.commit()
     return con
+
+
+def term_of(pdf_path: str | Path) -> str:
+    """The term folder a chapter PDF belongs to: <root>/<term>/<subject>/<chapter>.pdf -> <term>.
+    (Libraries without term folders get the root folder's name, e.g. 'Std-4'.)"""
+    return Path(pdf_path).parent.parent.name
+
+
+def _backfill_terms(con: sqlite3.Connection) -> None:
+    """Fill in the term of questions banked before the term column existed, from each chapter's cache."""
+    for (cid,) in con.execute("SELECT DISTINCT chapter_id FROM questions WHERE term=''").fetchall():
+        try:
+            src = json.loads((CACHE_DIR / "chapters" / cid / "data.json").read_text(encoding="utf-8"))["source"]
+        except (OSError, ValueError, KeyError):
+            continue
+        con.execute("UPDATE questions SET term=? WHERE chapter_id=? AND term=''", (term_of(src), cid))
 
 
 Fps = dict[str, str] | None   # {chapter_id: current PDF fingerprint}; None = don't check
@@ -83,7 +106,7 @@ def _bank_heading(qtype: str, heading: str) -> str:
 
 
 def add(chapter_id: str, chapter_title: str, subject: str, language: str, qtype: str, heading: str,
-        items: list[dict], source_fp: str = "") -> int:
+        items: list[dict], source_fp: str = "", term: str = "") -> int:
     now = datetime.now().isoformat(timespec="seconds")
     rows = []
     for it in items:
@@ -91,38 +114,44 @@ def add(chapter_id: str, chapter_title: str, subject: str, language: str, qtype:
         pts = it.pop("kp", [])  # key-point numbers (not the differentiate "points" rows)
         it.pop("bank_id", None)
         rows.append((chapter_id, chapter_title, subject, language, qtype, _bank_heading(qtype, heading),
-                     json.dumps(it, ensure_ascii=False), json.dumps(pts), now, source_fp))
+                     json.dumps(it, ensure_ascii=False), json.dumps(pts), now, source_fp, term))
     with closing(_connect()) as con, con:
         con.executemany("INSERT INTO questions (chapter_id, chapter_title, subject, language, qtype, heading, "
-                        "item, points, created, source_fp) VALUES (?,?,?,?,?,?,?,?,?,?)", rows)
+                        "item, points, created, source_fp, term) VALUES (?,?,?,?,?,?,?,?,?,?,?)", rows)
     return len(rows)
 
 
-def _select(chapter_ids: list[str], language: str, extra: str = "", args: tuple = ()) -> list[sqlite3.Row]:
+def _select(chapter_ids: list[str], language: str, extra: str = "", args: tuple = (),
+            term: str | None = None) -> list[sqlite3.Row]:
+    """Questions of these chapters; with term, only those banked for that term folder."""
     if not chapter_ids:
         return []
     q = ",".join("?" * len(chapter_ids))
+    t_sql, t_arg = ("AND term=? ", [term]) if term is not None else ("", [])
     with closing(_connect()) as con:
-        return con.execute(f"SELECT * FROM questions WHERE language=? AND chapter_id IN ({q}) {extra}",
-                           [language, *chapter_ids, *args]).fetchall()
+        return con.execute(f"SELECT * FROM questions WHERE language=? {t_sql}AND chapter_id IN ({q}) {extra}",
+                           [language, *t_arg, *chapter_ids, *args]).fetchall()
 
 
-def available(chapter_ids: list[str], language: str, qtype: str, heading: str = "", fps: Fps = None) -> int:
-    return len(_rows(chapter_ids, language, qtype, heading, set(), fps))
+def available(chapter_ids: list[str], language: str, qtype: str, heading: str = "", fps: Fps = None,
+              term: str | None = None) -> int:
+    return len(_rows(chapter_ids, language, qtype, heading, set(), fps, term))
 
 
 def _rows(chapter_ids: list[str], language: str, qtype: str, heading: str, exclude: set[int],
-          fps: Fps = None) -> list[sqlite3.Row]:
-    rows = _select(chapter_ids, language, "AND qtype=? AND heading=?", (qtype, _bank_heading(qtype, heading)))
+          fps: Fps = None, term: str | None = None) -> list[sqlite3.Row]:
+    rows = _select(chapter_ids, language, "AND qtype=? AND heading=?", (qtype, _bank_heading(qtype, heading)),
+                   term)
     return [r for r in rows if r["id"] not in exclude and _fresh(r, fps)]
 
 
-def summary(fps: dict[str, str], language: str, qtypes: list[tuple[str, str]] | None = None) -> dict[str, dict]:
+def summary(fps: dict[str, str], language: str, qtypes: list[tuple[str, str]] | None = None,
+            term: str | None = None) -> dict[str, dict]:
     """Per chapter: {"n": usable questions, "stale": questions from an older PDF, "kp": key points tested}.
     qtypes [(qtype, heading)] limits the count to those question types."""
     want = {(t, _bank_heading(t, h)) for t, h in qtypes} if qtypes else None
     out = {cid: {"n": 0, "stale": 0, "kp": set()} for cid in fps}
-    for r in _select(list(fps), language):
+    for r in _select(list(fps), language, term=term):
         if want is not None and (r["qtype"], r["heading"]) not in want:
             continue
         d = out[r["chapter_id"]]
@@ -157,11 +186,12 @@ def _to_item(r: sqlite3.Row) -> dict:
 
 
 def pick(chapter_ids: list[str], language: str, qtype: str, heading: str, n: int,
-         exclude: set[int] = frozenset(), rng: random.Random | None = None, fps: Fps = None) -> list[dict]:
+         exclude: set[int] = frozenset(), rng: random.Random | None = None, fps: Fps = None,
+         term: str | None = None) -> list[dict]:
     """n questions: least-used first, taking turns between chapters, and avoiding two questions
     on the same key point while other points are still available."""
     rng = rng or random.Random()
-    rows = _rows(chapter_ids, language, qtype, heading, set(exclude), fps)
+    rows = _rows(chapter_ids, language, qtype, heading, set(exclude), fps, term)
     rng.shuffle(rows)
     rows.sort(key=lambda r: r["used"])  # stable: random order within the same usage count
     pools: dict[str, list[sqlite3.Row]] = {}
@@ -186,11 +216,11 @@ def pick(chapter_ids: list[str], language: str, qtype: str, heading: str, n: int
 
 def pick_covering(chapter_id: str, language: str, sections: list[tuple[str, str]], n_points: int,
                   max_questions: int, rng: random.Random | None = None,
-                  fps: Fps = None) -> dict[tuple[str, str], list[dict]]:
+                  fps: Fps = None, term: str | None = None) -> dict[tuple[str, str], list[dict]]:
     """For 'cover the whole chapter': one question per key point (or per group of neighbouring points
     when capped), with the point's question type taken in turns from `sections` [(qtype, heading)]."""
     rng = rng or random.Random()
-    pools = {s: _rows([chapter_id], language, s[0], s[1], set(), fps) for s in sections}
+    pools = {s: _rows([chapter_id], language, s[0], s[1], set(), fps, term) for s in sections}
     for rows in pools.values():
         rng.shuffle(rows)
         rows.sort(key=lambda r: r["used"])
@@ -221,9 +251,9 @@ def mark_used(ids: list[int]) -> None:
         con.executemany("UPDATE questions SET used = used + 1, last_used = ? WHERE id = ?", [(now, i) for i in ids])
 
 
-def list_questions(chapter_ids: list[str], language: str, fps: Fps = None) -> list[dict]:
+def list_questions(chapter_ids: list[str], language: str, fps: Fps = None, term: str | None = None) -> list[dict]:
     """Banked questions; with fps, only those written from the current version of each PDF."""
-    rows = _select(chapter_ids, language, "ORDER BY chapter_title, qtype, heading, id")
+    rows = _select(chapter_ids, language, "ORDER BY chapter_title, qtype, heading, id", term=term)
     return [dict(r) for r in rows if _fresh(r, fps)]
 
 

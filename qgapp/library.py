@@ -84,6 +84,13 @@ def list_groups(root: Path) -> list[str]:
     return [""] if any(_has_pdfs(d) for d in subs) else []
 
 
+def active_group(groups: list[str], term: str) -> str:
+    """The term folder in use: the saved default if it still exists, else the first one."""
+    if not groups:
+        return ""
+    return term if term in groups else groups[0]
+
+
 def list_subjects(root: Path, group: str = "") -> list[Subject]:
     base = root / group if group else root
     subjects = []

@@ -4,7 +4,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_
 
 # Chromium prints the paper to PDF; Noto fonts cover English + Devanagari (Hindi, Marathi)
 RUN apt-get update \
- && apt-get install -y --no-install-recommends chromium fonts-noto-core fonts-dejavu-core \
+ && apt-get install -y --no-install-recommends chromium fonts-noto-core fonts-dejavu-core tzdata \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

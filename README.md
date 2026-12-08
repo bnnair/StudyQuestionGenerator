@@ -3,7 +3,7 @@
 A Streamlit web app that turns chapter PDFs into **printable question papers** that students answer on
 the same sheet, with a separate **answer key**.
 
-A background writer reads every chapter PDF in the library and fills a **question bank**. Making a paper
+A background writer reads every chapter PDF in the default term folder and fills a **question bank**. Making a paper
 then takes a second: pick chapters, tick question types, print.
 
 - **Question types:** multiple choice, fill in the blanks, true/false, one-word answers, match the
@@ -42,11 +42,16 @@ while the app is up. When it has finished, it checks the folders every 5 minutes
 changes, that chapter's old questions are dropped and it is done again. A PDF that can't be read is
 retried later, with growing delays, without holding up the others.
 
+If the AI doesn't answer after 3 tries, the writer waits 5–10 minutes and then tries again. It keeps
+doing this until the hub answers, so a hub outage leaves no gaps in the bank. The sidebar shows the
+countdown. In the app itself, where someone is waiting, a failing AI call gives up after 3 tries and
+shows the error.
+
 ## Library layout
 
 ```
 Std-4/                      ← root folder (changeable in Settings)
-  Term1/                    ← optional term level
+  FirstHalf/                ← optional term level; the one chosen in the sidebar is the default folder
     Science/                ← subject folder
       Plants.pdf            ← one PDF per chapter; the file name is the chapter name
       images/               ← optional extra diagrams for "Label the diagram"
@@ -55,6 +60,12 @@ Std-4/                      ← root folder (changeable in Settings)
 ```
 
 Subject folders can also sit directly under the root, with no term level.
+
+**Default term folder.** The *Term / folder* chosen in the sidebar is saved as the default. The background
+writer works only on that term's chapters. Choose another term and the writer switches to it within a
+few seconds. Every banked question is stored with its term, and papers, counts and the bank browser
+only use questions of the default term. Questions written for other terms stay in the bank, ready for
+when you switch back.
 
 ## Running
 
@@ -70,8 +81,8 @@ docker compose up -d --build
 - Open http://localhost:5701, or http://papers.localhost through the separate
   [localproxy](../../localproxy).
 - The library is mounted read-only at `/library`.
-- Settings, cache, question bank and the writer's log are kept in the `qg-data` volume, at
-  `/data/worker.log`.
+- Settings, cache, question bank and log files are kept in the `qg-data` volume. The logs are in
+  `/data/logs`.
 - Saved papers appear in `./output`.
 
 ### On Windows without Docker
@@ -81,7 +92,7 @@ run_app.bat
 ```
 
 This creates `.venv` with Python 3.12 the first time, then starts the writer and the app on
-http://localhost:5701. Closing the window stops both. The writer's log is `worker.log`.
+http://localhost:5701. Closing the window stops both. Log files are written to `logs/`.
 
 PDF export uses Chrome or Edge in headless mode. Without either, download the HTML and print it from a
 browser.
@@ -95,6 +106,7 @@ browser.
 | **Subject page → chapter table** | Each chapter's status (see below), number of questions and key points tested. Select chapters to make a paper. |
 | **Sections table** | Tick question types, how many of each and the marks. Turn on *Cover the whole chapter* to get one question per key point. |
 | **More options** | New AI questions instead of the bank, difficulty and extra instructions, diagram options, ⏩ *write these chapters next*, ♻️ *delete and rewrite*, browse or delete banked questions. |
+| **Sidebar → 📜 Logs** | What the background writer and the app have been doing, newest first and refreshed every 5 seconds. You can search, show only warnings and errors, or download the files. |
 | **Paper** | PDF and answer-key downloads, *Save to output folder*, 🎲 *pick different questions*, 🔁 *rewrite a section*, and editing the questions as JSON. |
 
 **Chapter status:**
@@ -111,6 +123,25 @@ browser.
 The writer works in each subject's default language: Hindi and Marathi subjects in that language, the
 rest in English. For another language, use *New AI questions*.
 
+## Logs
+
+There are two plain-text log files in `logs/` (`/data/logs` in Docker):
+
+| File | What it records |
+|---|---|
+| `writer.log` | The background writer: chapters read, questions added per type, AI failures and waits, chapters that failed and when they will be retried. |
+| `app.log` | The web app: papers made (from the bank or the AI), PDFs saved, sections rewritten, bank deletions, settings changes (the API key is never logged), errors. |
+
+Each line reads like this:
+
+```
+2026-12-08 21:40:29 | INFO    | writer    | Science › Plants: added 16 mcq, 16 fill_blank, 8 differentiate
+2026-12-08 21:57:34 | WARNING | AI        | The AI did not answer after 3 tries (timed out). Waiting 7 min 12 s before trying again (pause 1).
+```
+
+The files rotate at 2 MB, keeping 3 old copies. `writer-startup.log` only records crashes that happen
+before logging has started.
+
 ## Settings
 
 Change these in the app (sidebar → ⚙️ Settings). They are saved to `settings.json` in the data folder.
@@ -119,6 +150,7 @@ Some can also be set as environment variables.
 | Setting | Env var | Default |
 |---|---|---|
 | Root folder | `QG_ROOT` | `D:\WisdomWorldSchool\Aardra\Std-4` (`/library/Std-4` in Docker) |
+| Default term folder (sidebar) | `QG_TERM` | the first term folder |
 | LLM hub URL | `QG_BASE_URL` | `http://localhost:3001/v1` (`http://freellmapi:3001/v1` in Docker) |
 | Hub API key | `FREELLMAPI_KEY` | — |
 | Text model / vision model | `QG_MODEL`, `QG_VISION_MODEL` | `auto` (`auto:fast` in Docker) |
@@ -141,6 +173,7 @@ qgapp/
   generator.py        key points, question writing, coverage, bank building, papers from the bank
   bank.py             SQLite question bank and the writer's progress tables
   worker.py           background writer (python -m qgapp.worker)
+  logs.py             log files (logs/app.log, logs/writer.log) and reading them for the Logs page
   render.py           paper and answer key as printable A4 HTML
   pdf.py              HTML → PDF with headless Chrome or Edge
 Dockerfile, docker-compose.yml, run_app.bat
@@ -156,7 +189,8 @@ Only `app.py`, `qgapp/`, `requirements.txt` and `.streamlit/` go into the Docker
   automatically, within 30 seconds of a page view.
 - **A chapter shows ❌.** The message gives the reason. The chapter is retried after 10 minutes, then 30,
   then 1 hour, then every 4 hours. Use ⏩ to retry it now.
-- **Writer log:** `docker exec questiongenerator tail -f /data/worker.log`, or `worker.log` locally.
+- **Logs:** use the 📜 Logs page, or run `docker exec questiongenerator tail -f /data/logs/writer.log`
+  (`logs\writer.log` locally).
 
 ## Secrets
 

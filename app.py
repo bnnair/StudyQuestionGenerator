@@ -17,18 +17,19 @@ from pathlib import Path
 
 import streamlit as st
 
-from qgapp import bank, worker
+from qgapp import bank, logs, worker
 from qgapp.generator import (COVERAGE_TYPES, PaperOptions, SectionPlan, cached_key_points, generate_paper,
                              paper_from_bank, regenerate_section, repick_section)
 from qgapp.ingest import ChapterData, fingerprint, ingest, load_cached
-from qgapp.library import Chapter, Subject, list_groups, list_subjects
+from qgapp.library import Chapter, Subject, active_group, list_groups, list_subjects
 from qgapp.llm import LLM, LLMError
 from qgapp.pdf import find_browser, html_to_pdf
 from qgapp.qtypes import BY_LABEL, CUSTOM_LABEL, QTYPES, default_language
 from qgapp.render import render_html, total_marks
 from qgapp.settings import OUTPUT_DIR, Settings, load_settings
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+logs.setup("app")
+log = logging.getLogger("qg.app")
 st.set_page_config(page_title="Question Paper Generator", page_icon="📝", layout="wide")
 
 if "settings" not in st.session_state:
@@ -82,7 +83,7 @@ def ensure_worker() -> None:
         try:
             worker.start()
         except OSError as e:
-            logging.getLogger("qg.app").warning("could not start the background writer: %s", e)
+            log.warning("Could not start the background writer: %s", e)
 
 
 def llm() -> LLM:
@@ -130,11 +131,14 @@ def writer_box() -> None:
         else:
             st.caption(msg or "Starting…")
         if w["total"]:
-            st.progress(w["done"] / w["total"], text=f"{w['done']} of {w['total']} chapters complete")
+            term = active_group(scan_groups(settings.root), settings.term)
+            st.progress(w["done"] / w["total"], text=f"{w['done']} of {w['total']} chapters complete"
+                                                     + (f" in {term}" if term else ""))
         on = st.toggle("Write questions in the background", settings.auto_build,
                        help="Reads every chapter PDF under the root folder and keeps filling the question "
                             "bank with every question type. Turn off to pause it.")
         if on != settings.auto_build:
+            log.info("Background writer %s from the sidebar", "turned on" if on else "paused")
             settings.auto_build = on
             settings.save()
             st.rerun()
@@ -160,10 +164,17 @@ with st.sidebar:
     if not groups:
         st.warning(f"No subject folders found in\n\n`{settings.root}`\n\nChange the root folder in Settings.")
     elif groups != [""]:
-        current = qp.get("term", groups[0])
-        group = st.selectbox("Term / folder", groups, index=groups.index(current) if current in groups else 0)
+        default = active_group(groups, settings.term)
+        group = st.selectbox("Term / folder (default)", groups, index=groups.index(default),
+                             help="The default folder. The background writer only works on this term's "
+                                  "chapters; changing it here switches the writer to the new term.")
+        if group != settings.term:
+            if settings.term:
+                log.info("Default term folder changed from %s to %s", settings.term, group)
+            settings.term = group
+            settings.save()
         if group != qp.get("term"):
-            go(term=group)
+            go(term=group, page=qp.get("page", ""))
 
     subjects = scan_subjects(settings.root, group) if groups else []
     st.markdown("#### Subjects")
@@ -175,6 +186,9 @@ with st.sidebar:
                      type="primary" if active else "secondary"):
             go(term=group, subject=s.name)
 
+    if st.button("📜 Logs", width="stretch", type="primary" if qp.get("page") == "logs" else "secondary",
+                 help="What the background writer and the app have been doing"):
+        go(page="logs")
     if st.button("🔄 Re-scan folders", width="stretch"):
         scan_groups.clear()
         scan_subjects.clear()
@@ -203,6 +217,10 @@ with st.sidebar:
                 settings.model, settings.vision_model = model.strip() or "auto", vision.strip() or "auto"
                 settings.bank_per_point, settings.bank_max_per_type = int(per_point), int(max_type)
                 settings.save()
+                log.info("Settings saved: root folder %s, hub %s, model %s / %s, %d per key point, max %d per "
+                         "type%s", settings.root, settings.base_url, settings.model, settings.vision_model,
+                         settings.bank_per_point, settings.bank_max_per_type,
+                         ", API key set" if settings.api_key else ", no API key")
                 for f in (scan_groups, scan_subjects, hub_status):
                     f.clear()
                 get_llm.clear()
@@ -211,10 +229,16 @@ with st.sidebar:
 
 # ---------------------------------------------------------------- chapter status
 
+def term_key() -> str:
+    """The term the questions are banked under: the default term folder (or the root's name when the
+    library has no term folders), the same as bank.term_of(<chapter pdf>)."""
+    return group or root.name
+
+
 def chapter_rows(subject: Subject, chapters: list[Chapter], language: str) -> list[dict]:
     """One row per chapter: what the background writer has done for it."""
     fps = {c.id: fingerprint(c.path) for c in chapters}
-    summ = bank.summary(fps, language)
+    summ = bank.summary(fps, language, term=term_key())
     states = worker.chapter_states(list(fps))
     w = worker.get_state()
     goal = max(1, int(settings.bank_per_point))
@@ -258,7 +282,7 @@ def home() -> None:
     cols = st.columns(3)
     for i, s in enumerate(subjects):
         lang = default_language(s.name)
-        summ = bank.summary({c.id: fingerprint(c.path) for c in s.chapters}, lang)
+        summ = bank.summary({c.id: fingerprint(c.path) for c in s.chapters}, lang, term=term_key())
         ready = sum(1 for c in s.chapters if summ[c.id]["n"])
         n_q = sum(v["n"] for v in summ.values())
         with cols[i % 3].container(border=True):
@@ -401,7 +425,7 @@ def subject_page(subject: Subject) -> None:
 
     ids = [c.id for c in selected]
     fps = {c.id: fingerprint(c.path) for c in selected}
-    in_bank = {p.key: bank.available(ids, language, p.qtype, p.heading, fps) for p in plans}
+    in_bank = {p.key: bank.available(ids, language, p.qtype, p.heading, fps, term_key()) for p in plans}
     missing = [p for p in plans if not in_bank[p.key]]
     unread = [c for c in selected if load_cached(c) is None]
 
@@ -425,14 +449,17 @@ def subject_page(subject: Subject) -> None:
         if k1.button("⏩ Write questions for these chapters next", width="stretch",
                      help="Moves them to the front of the background writer's queue."):
             worker.queue_add(ids)
+            log.info("Asked the writer to do next: %s › %s", subject.name, ", ".join(names))
             st.toast("Queued. The writer will take them next.", icon="⏩")
         really = k2.checkbox("I want to throw away their questions", key=f"really_{sel_key}")
         if k2.button("♻️ Delete and rewrite all their questions", disabled=not really, width="stretch"):
             bank.clear(ids, language)
+            log.info("Deleted all %s questions of %s › %s; they will be rewritten", language, subject.name,
+                     ", ".join(names))
             worker.reset_chapters(ids)
             worker.queue_add(ids)
             st.rerun()
-        qrows = bank.list_questions(ids, language, fps)
+        qrows = bank.list_questions(ids, language, fps, term_key())
         if qrows:
             def _text(r: dict) -> str:
                 it = json.loads(r["item"])
@@ -446,6 +473,7 @@ def subject_page(subject: Subject) -> None:
             chosen = [qrows[i]["id"] for i in ev.selection.rows]
             if st.button(f"🗑️ Delete {len(chosen)} selected", disabled=not chosen):
                 bank.delete(chosen)
+                log.info("Deleted %d banked question(s) of %s › %s", len(chosen), subject.name, ", ".join(names))
                 st.rerun()
 
     use_bank = source == "Question bank"
@@ -482,7 +510,7 @@ def subject_page(subject: Subject) -> None:
                         for sec in paper["sections"]:
                             bank.add(data[0].id, data[0].title, subject.name, language, sec["type"],
                                      sec["heading"] if sec["type"] == "custom" else "", sec["items"],
-                                     data[0].fingerprint)
+                                     data[0].fingerprint, term_key())
                     status.update(label="Question paper ready", state="complete", expanded=False)
             if not hide_labels:
                 for s in paper["sections"]:
@@ -490,7 +518,12 @@ def subject_page(subject: Subject) -> None:
                         it.pop("text_boxes", None)
             st.session_state.paper = paper
             st.session_state.paper_owner = (group, subject.name)
+            log.info("Made a paper from %s: %s › %s (%s) – %s%s", "the bank" if use_bank else "new AI questions",
+                     subject.name, ", ".join(names), language,
+                     ", ".join(f"{len(x['items'])} {x['type']}" for x in paper["sections"]) or "no questions",
+                     " · warnings: " + " / ".join(paper["warnings"]) if paper.get("warnings") else "")
         except LLMError as e:
+            log.error("Could not make the paper for %s › %s: %s", subject.name, ", ".join(names), e)
             st.error(str(e))
 
     show_paper(subject)
@@ -544,8 +577,11 @@ def show_paper(subject: Subject) -> None:
             d1.download_button("⬇️ Question paper (PDF)", q_pdf, f"{base}.pdf", "application/pdf", type="primary")
             d2.download_button("⬇️ Answer key (PDF)", k_pdf, f"{base}_answer_key.pdf", "application/pdf")
             if d3.button("💾 Save to output folder"):
-                st.success(f"Saved to `{save_outputs(paper, q_pdf, k_pdf)}`")
+                folder = save_outputs(paper, q_pdf, k_pdf)
+                log.info("Saved \"%s\" to %s", paper["title"], folder)
+                st.success(f"Saved to `{folder}`")
         except Exception as e:  # noqa: BLE001
+            log.error("PDF conversion failed for \"%s\": %s", paper["title"], e)
             st.error(f"PDF conversion failed: {e}")
     d4.download_button("⬇️ HTML (print from browser)", q_html, f"{base}.html", "text/html")
 
@@ -559,6 +595,7 @@ def show_paper(subject: Subject) -> None:
         if paper.get("source") == "bank" and r3.button("🎲 Pick different questions",
                                                       help="Swap this section for other questions from the bank."):
             st.session_state.paper = repick_section(paper, pick)
+            log.info("Picked different questions for section %s of \"%s\"", pick, paper["title"])
             st.rerun()
         if r2.button("🔁 Rewrite this section"):
             chs = [c for c in subject.chapters if c.id in paper["chapter_ids"]]
@@ -566,11 +603,13 @@ def show_paper(subject: Subject) -> None:
             data = [d for d in data if d]
             try:
                 with st.status("Rewriting…", expanded=True) as status:
+                    log.info("Rewriting section %s of \"%s\" with the AI", pick, paper["title"])
                     st.session_state.paper = regenerate_section(llm(), paper, pick, data, subject.image_files(),
                                                                 status.write)
                     status.update(label="Done", state="complete", expanded=False)
                 st.rerun()
             except LLMError as e:
+                log.error("Could not rewrite section %s of \"%s\": %s", pick, paper["title"], e)
                 st.error(str(e))
 
     t1, t2, t3 = st.tabs(["Question paper", "Answer key", "✏️ Edit questions"])
@@ -595,8 +634,52 @@ def show_paper(subject: Subject) -> None:
 
 # ---------------------------------------------------------------- route
 
+LEVEL_ICON = {"INFO": "ℹ️ info", "WARNING": "⚠️ warning", "ERROR": "❌ error", "CRITICAL": "❌ critical"}
+
+
+@st.fragment(run_every=5)
+def log_view(process: str, n: int, problems_only: bool, find: str) -> None:
+    entries = logs.read(process, n)
+    if problems_only:
+        entries = [e for e in entries if e["level"] != "INFO"]
+    if find:
+        entries = [e for e in entries if find.lower() in (e["message"] + " " + e["area"]).lower()]
+    path = logs.FILES[process]
+    if not entries:
+        st.info("Nothing logged yet." if not path.exists() else "No matching entries.")
+        return
+    st.dataframe([{"Time": e["time"], "Level": LEVEL_ICON.get(e["level"], e["level"]), "Area": e["area"],
+                   "What happened": e["message"]} for e in entries],
+                 hide_index=True, width="stretch", height=620,
+                 column_config={"Time": st.column_config.TextColumn(width="small"),
+                                "Level": st.column_config.TextColumn(width="small"),
+                                "Area": st.column_config.TextColumn(width="small"),
+                                "What happened": st.column_config.TextColumn(width="large")})
+    st.caption(f"Showing {len(entries)} entries, newest first · refreshes every 5 s · `{path}`")
+
+
+def logs_page() -> None:
+    st.title("📜 Logs")
+    st.caption("What the background question writer and this app have been doing. The files are plain text "
+               f"in `{logs.LOG_DIR}`.")
+    c1, c2, c3 = st.columns([1, 1, 3], vertical_alignment="bottom")
+    n = c1.selectbox("Show", [200, 500, 2000], format_func=lambda x: f"last {x} entries")
+    problems_only = c2.toggle("Only warnings and errors")
+    find = c3.text_input("Search", placeholder="e.g. Science, Plants, failed, waiting")
+    tabs = st.tabs(["🤖 Background writer", "🖥️ App"])
+    for tab, process in zip(tabs, ("writer", "app")):
+        with tab:
+            log_view(process, n, problems_only, find)
+            path = logs.FILES[process]
+            if path.exists():
+                st.download_button(f"⬇️ Download {path.name}", path.read_bytes(), path.name, "text/plain",
+                                   key=f"dl_{process}")
+
+
 current = next((s for s in subjects if s.name == qp.get("subject")), None)
-if current is None:
+if qp.get("page") == "logs":
+    logs_page()
+elif current is None:
     home()
 else:
     subject_page(current)

@@ -106,7 +106,7 @@ def _extract_images(doc: pymupdf.Document, out: Path) -> list[str]:
                     pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
                 png = pix.tobytes("png")
             except Exception as e:  # noqa: BLE001
-                log.info("skip image xref %s: %s", xref, e)
+                log.debug("skipped an unreadable picture (%s): %s", xref, e)
                 continue
             digest = hashlib.md5(png).hexdigest()
             if digest in seen_hash:
@@ -139,7 +139,7 @@ def ingest(ch: Chapter, llm: LLM | None, progress: Progress = _noop) -> ChapterD
                     text = llm.chat(OCR_SYSTEM, OCR_PROMPT, images=[png], temperature=0)
                     scanned.append(i + 1)
                 except LLMError as e:
-                    log.warning("OCR failed for %s p%s: %s", ch.path.name, i + 1, e)
+                    log.warning("Could not read scanned page %s of %s: %s", i + 1, ch.path.name, e)
         pages.append(text)
 
     progress(f"{ch.display_name}: collecting pictures")
@@ -157,7 +157,7 @@ def ingest(ch: Chapter, llm: LLM | None, progress: Progress = _noop) -> ChapterD
                 title = str(d.get("title") or title).strip()
                 kind = str(d.get("kind") or "").strip()
         except LLMError as e:
-            log.warning("title failed for %s: %s", ch.path.name, e)
+            log.warning("Could not get the chapter title of %s: %s", ch.path.name, e)
 
     data = ChapterData(id=ch.id, source=str(ch.path), fingerprint=fingerprint(ch.path), title=title,
                        kind=kind, pages=pages, images=images, scanned_pages=scanned)
@@ -199,7 +199,7 @@ def caption_images(paths: list[Path], llm: LLM, progress: Progress = _noop) -> d
                 d = llm.chat_json(CAPTION_SYSTEM, CAPTION_PROMPT, images=[image_bytes(p, 1024)], temperature=0)
                 cache[key] = {"caption": str(d.get("caption", "")), "labelable": bool(d.get("labelable"))}
             except (LLMError, OSError, AttributeError) as e:
-                log.warning("caption failed for %s: %s", p, e)
+                log.warning("Could not describe the picture %s: %s", Path(p).name, e)
                 continue
             CAPTIONS_FILE.parent.mkdir(parents=True, exist_ok=True)
             CAPTIONS_FILE.write_text(json.dumps(cache, ensure_ascii=False, indent=1), encoding="utf-8")

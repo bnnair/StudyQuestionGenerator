@@ -15,6 +15,7 @@ services:
       QG_ROOT: ${QG_ROOT:-/library/Std-4}
       QG_BASE_URL: ${QG_BASE_URL:-http://freellmapi:3001/v1}
       TINI_KILL_PROCESS_GROUP: "1"       # stop the writer together with the app
+      TZ: ${TZ:-Asia/Kolkata}            # local time in the log files
     ports:
       - "127.0.0.1:5701:5701"          # this PC only
     volumes:

@@ -18,28 +18,27 @@ from __future__ import annotations
 
 import logging
 import os
+import random
 import subprocess
 import sys
 import time
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
-from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from . import bank
+from . import bank, logs
 from .generator import PaperOptions, SectionPlan, build_bank
 from .ingest import _chapter_dir, fingerprint, ingest, load_cached
-from .library import Chapter, Subject, list_groups, list_subjects
+from .library import Chapter, Subject, active_group, list_groups, list_subjects
 from .llm import LLM, LLMError
 from .qtypes import QTYPES, default_language
 from .settings import APP_DIR, DATA_DIR, SETTINGS_FILE, Settings, load_settings
 
 log = logging.getLogger("qg.worker")
 LOCK_FILE = DATA_DIR / "worker.lock"
-LOG_FILE = DATA_DIR / "worker.log"
 IDLE_RECHECK = 300          # seconds between folder re-checks once everything is done
-HUB_RETRY = 60              # seconds to wait when the LLM hub is down or busy
+HUB_WAIT = (300, 600)       # when the AI fails 3 times in a row: wait 5–10 minutes, then try again
 PAUSE_BETWEEN_JOBS = 2
 RETRY_DELAYS = [600, 1800, 3600, 4 * 3600]   # after a chapter fails 1, 2, 3, 4+ times
 
@@ -88,10 +87,11 @@ def start() -> bool:
     so stopping the app (Ctrl+C / closing the window / stopping the container) stops it too."""
     if is_running():
         return False
-    LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
-    out = open(LOG_FILE.with_suffix(".out"), "ab")
+    logs.LOG_DIR.mkdir(parents=True, exist_ok=True)
+    out = open(logs.LOG_DIR / "writer-startup.log", "ab")   # only crashes before logging starts land here
+    env = {**os.environ, "QG_WORKER_SPAWNED": "1"}
     subprocess.Popen([sys.executable, "-m", "qgapp.worker"], cwd=APP_DIR, stdin=subprocess.DEVNULL,
-                     stdout=out, stderr=subprocess.STDOUT, env=os.environ.copy())
+                     stdout=out, stderr=subprocess.STDOUT, env=env)
     return True
 
 
@@ -175,13 +175,13 @@ class Job:
     depth: int          # 0 = just read the chapter; n = fill the bank to n questions per key point
 
 
-def library(root: str) -> list[tuple[Subject, Chapter]]:
-    out: list[tuple[Subject, Chapter]] = []
+def library(root: str, term: str = "") -> list[tuple[Subject, Chapter]]:
+    """Every chapter of the default term folder (the one chosen in the app's sidebar)."""
     r = Path(root)
-    for g in list_groups(r):
-        for s in list_subjects(r, g):
-            out += [(s, c) for c in s.chapters]
-    return out
+    groups = list_groups(r)
+    if not groups:
+        return []
+    return [(s, c) for s in list_subjects(r, active_group(groups, term)) for c in s.chapters]
 
 
 def next_job(items: list[tuple[Subject, Chapter]], depth: int) -> tuple[Job | None, int]:
@@ -236,7 +236,7 @@ def run_job(job: Job, settings: Settings, llm: LLM, done: int, total: int) -> No
     data = load_cached(c)
     if data is None:
         progress("reading the PDF…")
-        log.info("reading %s", where)
+        log.info("Reading %s", where)
         llm.failures = 0
         data = ingest(c, llm, progress)
         if llm.failures and fails() < 2:
@@ -248,14 +248,14 @@ def run_job(job: Job, settings: Settings, llm: LLM, done: int, total: int) -> No
         return
     removed = bank.remove_stale({c.id: job.fp}, language)
     if removed:
-        log.info("%s: removed %d questions from an older version of the PDF", where, removed)
+        log.info("%s: the PDF has changed, removed %d old questions", where, removed)
     opts = PaperOptions(subject=s.name, std=settings.std, language=language, difficulty="Medium",
                         title=s.name)
-    log.info("%s: filling the bank to %d per key point", where, job.depth)
+    log.info("%s: writing questions (pass %d: up to %d per key point, per type)", where, job.depth, job.depth)
     llm.failures = 0
     added = build_bank(llm, data, s.name, s.image_files(), ALL_TYPES, settings.bank_max_per_type, opts,
                        progress, per_point=job.depth)
-    log.info("%s: added %s", where, added or "nothing (already full)")
+    log.info("%s: added %s", where, ", ".join(f"{v} {k}" for k, v in added.items() if v) or "nothing (already full)")
     if llm.failures and fails() < 2:
         # some AI calls gave up part-way: keep what was written and top up later (accepted on the 3rd try)
         raise LLMError(f"{llm.failures} AI call(s) failed while writing questions; the rest will be "
@@ -270,8 +270,8 @@ def _fail(job: Job, err: Exception) -> None:
     delay = RETRY_DELAYS[min(fails, len(RETRY_DELAYS)) - 1]
     _mark(job.chapter.id, language, job.fp, error=str(err)[:300], fails=fails, retry_after=time.time() + delay)
     _unqueue(job.chapter.id)
-    log.warning("%s › %s failed (%d): %s — retrying in %d min", job.subject.name, job.chapter.display_name,
-                fails, err, delay // 60)
+    log.warning("%s › %s failed (time %d): %s. Will try this chapter again in %d min.", job.subject.name,
+                job.chapter.display_name, fails, err, delay // 60)
 
 
 # ---------------------------------------------------------------- main loop
@@ -290,67 +290,86 @@ def _sleep(seconds: float, wake_on_queue: bool = False) -> None:
 
 def main() -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    handler = RotatingFileHandler(LOG_FILE, maxBytes=2_000_000, backupCount=2, encoding="utf-8")
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-                        handlers=[handler, logging.StreamHandler()])
+    logs.setup("writer", console=not os.environ.get("QG_WORKER_SPAWNED"))
     lock = open(LOCK_FILE, "a+")
     for _ in range(5):                    # the app may be peeking at the lock for a moment
         if _lock(lock):
             break
         time.sleep(1)
     else:
-        log.info("Another writer is already running; exiting.")
+        log.info("Another background writer is already running, so this one is not needed.")
         return
-    log.info("Background writer started (pid %d)", os.getpid())
+    log.info("Background writer started (process %d)", os.getpid())
     set_state("starting", "Starting…")
     hub_ok = False
+    status = {"done": 0, "total": 0}
+
+    def hub_wait(msg: str) -> None:
+        wait = random.randint(*HUB_WAIT)
+        log.warning("%s Waiting %d min before trying again.", msg, wait // 60)
+        set_state("waiting", f"{msg} Trying again at {datetime.fromtimestamp(time.time() + wait):%H:%M}.",
+                  "", status["done"], status["total"])
+        _sleep(wait)
+
     while True:
         try:
             settings = load_settings()
             if not settings.auto_build:
+                if (get_state() or {}).get("state") != "paused":
+                    log.info("Paused from the app")
                 set_state("paused", "Paused. Turn it on again in the app's sidebar.")
                 _sleep(30)
                 continue
-            items = library(settings.root)
+            items = library(settings.root, settings.term)
+            folder = Path(settings.root) / active_group(list_groups(Path(settings.root)), settings.term)
+            if str(folder) != getattr(main, "folder", None):
+                main.folder = str(folder)  # type: ignore[attr-defined]
+                log.info("Working on the folder %s (%d chapter PDFs)", folder, len(items))
             if not items:
-                set_state("idle", f"No chapter PDFs found in {settings.root}")
+                set_state("idle", f"No chapter PDFs found in {folder}")
                 _sleep(IDLE_RECHECK, wake_on_queue=True)
                 continue
             depth = max(1, int(settings.bank_per_point))
             job, done = next_job(items, depth)
+            status.update(done=done, total=len(items))
             if job is None:
-                set_state("idle", f"All {len(items)} chapters are done. Checking for new or changed PDFs "
+                set_state("idle", f"All {len(items)} chapters in {folder.name} are done. Checking for new or changed PDFs "
                                   f"every {IDLE_RECHECK // 60} minutes.", "", done, len(items))
                 _sleep(IDLE_RECHECK, wake_on_queue=True)
                 continue
-            llm = LLM(settings.base_url, settings.api_key, settings.model, settings.vision_model)
+            where = f"{job.subject.name} › {job.chapter.display_name}"
+            llm = LLM(settings.base_url, settings.api_key, settings.model, settings.vision_model,
+                      cooldown=HUB_WAIT,
+                      on_wait=lambda m, w=where, c=job.chapter.id: set_state("waiting", f"{w}: {m}", c, done,
+                                                                                len(items)),
+                      should_stop=lambda: not load_settings().auto_build)
             if not hub_ok:
                 state, msg = llm.check()
                 if state != "ok":
-                    set_state("waiting", f"Waiting for the LLM hub: {msg}", "", done, len(items))
-                    _sleep(HUB_RETRY)
+                    hub_wait(f"The LLM hub is not ready: {msg}")
                     continue
                 hub_ok = True
+                log.info("Connected to the LLM hub at %s", settings.base_url)
             try:
                 run_job(job, settings, llm, done, len(items))
             except LLMError as e:
                 state, msg = llm.check()            # the hub, or this chapter?
                 if state != "ok":
                     hub_ok = False
-                    set_state("waiting", f"Waiting for the LLM hub: {msg}", "", done, len(items))
-                    _sleep(HUB_RETRY)
+                    hub_wait(f"The LLM hub stopped answering: {msg}")
                     continue
                 _fail(job, e)
             except Exception as e:  # noqa: BLE001  (a broken PDF must not stop the others)
-                log.exception("unexpected error")
+                log.exception("Unexpected problem with %s", where)
                 _fail(job, e)
             time.sleep(PAUSE_BETWEEN_JOBS)
         except KeyboardInterrupt:
             break
         except Exception as e:  # noqa: BLE001
-            log.exception("writer loop error")
+            log.exception("The background writer hit a problem; it will carry on in a minute")
             set_state("error", f"Error: {e}")
-            time.sleep(HUB_RETRY)
+            time.sleep(60)
+    log.info("Background writer stopped")
     set_state("stopped", "Stopped")
     _unlock(lock)
 
