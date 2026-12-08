@@ -146,8 +146,7 @@ qgapp/
 Dockerfile, docker-compose.yml, run_app.bat
 ```
 
-Only `app.py`, `qgapp/`, `requirements.txt` and `.streamlit/` go into the Docker image. `main.py`,
-`temp.py`, `services/` and `utils/` are an earlier prototype that the app doesn't use.
+Only `app.py`, `qgapp/`, `requirements.txt` and `.streamlit/` go into the Docker image.
 
 ## Troubleshooting
 
