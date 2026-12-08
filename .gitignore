@@ -1,0 +1,19 @@
+# secrets: never commit
+.env
+settings.json
+models/data/secrets.yaml
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# generated at run time
+cache/
+output/
+logs/
+database/
+question_bank.sqlite*
+worker.log*
+worker.out
+worker.lock

@@ -1,0 +1,7 @@
+# Only the app itself goes into the image. Keys and data stay out.
+*
+!app.py
+!qgapp/
+!requirements.txt
+!.streamlit/
+**/__pycache__

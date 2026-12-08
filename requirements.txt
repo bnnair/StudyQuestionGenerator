@@ -1,0 +1,4 @@
+openai==3.65.0
+pillow==13.0.0
+pymupdf==2.2
+streamlit==1.68.0

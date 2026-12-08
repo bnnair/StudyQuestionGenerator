@@ -1,0 +1,9 @@
+[server]
+port = 5701
+headless = true
+
+[browser]
+# the address shown in the terminal / opened by Streamlit
+serverAddress = "papers.localhost"
+serverPort = 80
+gatherUsageStats = false

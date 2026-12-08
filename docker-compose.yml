@@ -1,0 +1,33 @@
+# Question Paper Generator
+#   Build + start:  docker compose up -d --build
+#   Open:           http://papers.localhost  (via localproxy)  or  http://localhost:5701
+services:
+  questiongenerator:
+    build: .
+    image: questiongenerator:latest
+    container_name: questiongenerator
+    restart: unless-stopped
+    init: true                           # reaps the background writer process and passes stop signals on
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      QG_ROOT: ${QG_ROOT:-/library/Std-4}
+      QG_BASE_URL: ${QG_BASE_URL:-http://freellmapi:3001/v1}
+      TINI_KILL_PROCESS_GROUP: "1"       # stop the writer together with the app
+    ports:
+      - "127.0.0.1:5701:5701"          # this PC only
+    volumes:
+      - "${LIBRARY_DIR:-D:/WisdomWorldSchool/Aardra}:/library:ro"   # your PDFs (read-only)
+      - qg-data:/data                    # settings, read chapters, question bank, writer log
+      - ./output:/data/output            # saved papers appear in questiongenerator/output
+    networks:
+      - hub
+
+volumes:
+  qg-data:
+
+networks:
+  hub:
+    name: freellmapi-main_default        # the hub's network, so the app can reach http://freellmapi:3001
+    external: true
