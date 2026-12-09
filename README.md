@@ -61,6 +61,12 @@ Std-4/                      ← root folder (changeable in Settings)
 
 Subject folders can also sit directly under the root, with no term level.
 
+**Ignored PDFs.** A PDF is not used when its file name, its title or the first lines of its first page
+contain *composition* or *comprehension*. A matching file name means the PDF is never read. Otherwise the
+heading is checked once the PDF has been read: no questions are made from it, any it already had are
+removed, and the subject page lists it under *Not used*. The words are in `IGNORE_WORDS` in
+`qgapp/library.py`.
+
 **Default term folder.** The *Term / folder* chosen in the sidebar is saved as the default. The background
 writer works only on that term's chapters. Choose another term and the writer switches to it within a
 few seconds. Every banked question is stored with its term, and papers, counts and the bank browser

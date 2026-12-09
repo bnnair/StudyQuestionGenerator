@@ -8,6 +8,31 @@ from pathlib import Path
 
 SKIP_DIRS = {"images", "__pycache__"}
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
+# PDFs whose name or heading contains one of these words are not used (no questions are made from them).
+# English words match anywhere ("compositionbank" too); Hindi/Marathi words must be whole words, so that
+# e.g. रचनाकार ("author", common at the top of Hindi lessons) does not count as रचना.
+IGNORE_WORDS = ("composition", "comprehension")
+IGNORE_WORDS_HI_MR = (
+    "रचना",      # composition (Hindi, Marathi)
+    "निबंध",     # essay / composition (Hindi, Marathi)
+    "अपठित",     # unseen passage: comprehension (Hindi, Marathi)
+    "आकलन",      # comprehension (Marathi)
+)
+_SPLIT = re.compile(r"[\s\-–—_:;,.()/\\[\]{}\"'!?।॥|]+")
+
+
+def ignore_word(*texts: str) -> str:
+    """The ignore-word found in any of the texts ('' if none)."""
+    for t in texts:
+        low = (t or "").lower()
+        for w in IGNORE_WORDS:
+            if w in low:
+                return w
+        tokens = set(_SPLIT.split(t or ""))
+        for w in IGNORE_WORDS_HI_MR:
+            if w in tokens:
+                return w
+    return ""
 
 
 def clean_name(stem: str) -> str:
@@ -44,6 +69,7 @@ class Subject:
     name: str
     path: Path
     chapters: list[Chapter] = field(default_factory=list)
+    ignored: list[str] = field(default_factory=list)   # PDF names skipped because of IGNORE_WORDS
 
     @property
     def images_dir(self) -> Path:
@@ -97,6 +123,8 @@ def list_subjects(root: Path, group: str = "") -> list[Subject]:
     for d in _visible_dirs(base):
         pdfs = sorted((f for f in d.iterdir() if f.is_file() and f.suffix.lower() == ".pdf"),
                       key=lambda f: clean_name(f.stem).lower())
-        if pdfs or (d / "images").is_dir():
-            subjects.append(Subject(d.name, d, [Chapter(f, d.name) for f in pdfs]))
+        skipped = [clean_name(f.stem) for f in pdfs if ignore_word(clean_name(f.stem), f.stem)]
+        pdfs = [f for f in pdfs if not ignore_word(clean_name(f.stem), f.stem)]
+        if pdfs or skipped or (d / "images").is_dir():
+            subjects.append(Subject(d.name, d, [Chapter(f, d.name) for f in pdfs], skipped))
     return subjects

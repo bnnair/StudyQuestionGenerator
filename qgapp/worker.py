@@ -181,7 +181,23 @@ def library(root: str, term: str = "") -> list[tuple[Subject, Chapter]]:
     groups = list_groups(r)
     if not groups:
         return []
-    return [(s, c) for s in list_subjects(r, active_group(groups, term)) for c in s.chapters]
+    out = []
+    for s in list_subjects(r, active_group(groups, term)):
+        for c in s.chapters:
+            d = load_cached(c)
+            if d and d.ignored_because:      # e.g. a composition or comprehension worksheet
+                _drop_ignored(s, c, d.ignored_because)
+                continue
+            out.append((s, c))
+    return out
+
+
+def _drop_ignored(s: Subject, c: Chapter, word: str) -> None:
+    """Remove questions banked before the chapter was found to be ignored (logged once)."""
+    language = default_language(s.name)
+    if bank.list_questions([c.id], language):
+        bank.clear([c.id], language)
+        log.info("Ignoring %s › %s (its heading says '%s'); removed its questions", s.name, c.display_name, word)
 
 
 def next_job(items: list[tuple[Subject, Chapter]], depth: int) -> tuple[Job | None, int]:
@@ -243,6 +259,11 @@ def run_job(job: Job, settings: Settings, llm: LLM, done: int, total: int) -> No
             # scanned pages or the title could not be read by the AI: read it again later
             (_chapter_dir(c) / "data.json").unlink(missing_ok=True)
             raise LLMError(f"{llm.failures} AI call(s) failed while reading the PDF")
+    if data.ignored_because:
+        log.info("Ignoring %s: its heading says '%s', so no questions are made from it", where,
+                 data.ignored_because)
+        _mark(c.id, language, job.fp, error="", fails=0, retry_after=0)
+        return
     if job.depth == 0:
         _mark(c.id, language, job.fp, error="", fails=0, retry_after=0)
         return

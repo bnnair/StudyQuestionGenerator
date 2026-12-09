@@ -21,7 +21,7 @@ from qgapp import bank, logs, worker
 from qgapp.generator import (COVERAGE_TYPES, PaperOptions, SectionPlan, cached_key_points, generate_paper,
                              paper_from_bank, regenerate_section, repick_section)
 from qgapp.ingest import ChapterData, fingerprint, ingest, load_cached
-from qgapp.library import Chapter, Subject, active_group, list_groups, list_subjects
+from qgapp.library import IGNORE_WORDS, Chapter, Subject, active_group, list_groups, list_subjects
 from qgapp.llm import LLM, LLMError
 from qgapp.pdf import find_browser, html_to_pdf
 from qgapp.qtypes import BY_LABEL, CUSTOM_LABEL, QTYPES, default_language
@@ -59,6 +59,22 @@ def scan_groups(root: str) -> list[str]:
 @st.cache_data(ttl=300, show_spinner=False)
 def scan_subjects(root: str, group: str) -> list[Subject]:
     return list_subjects(Path(root), group)
+
+
+def without_ignored(subjects: list[Subject]) -> list[Subject]:
+    """Leave out chapters whose heading (read from the PDF) says composition or comprehension.
+    PDFs with those words in the file name were already left out by the folder scan."""
+    out = []
+    for s in subjects:
+        keep, skipped = [], list(s.ignored)
+        for c in s.chapters:
+            d = load_cached(c)
+            if d and d.ignored_because:
+                skipped.append(c.display_name)
+            else:
+                keep.append(c)
+        out.append(Subject(s.name, s.path, keep, skipped))
+    return out
 
 
 @st.cache_data(show_spinner=False, max_entries=20)
@@ -176,7 +192,7 @@ with st.sidebar:
         if group != qp.get("term"):
             go(term=group, page=qp.get("page", ""))
 
-    subjects = scan_subjects(settings.root, group) if groups else []
+    subjects = without_ignored(scan_subjects(settings.root, group)) if groups else []
     st.markdown("#### Subjects")
     if st.button("🏠 All subjects", width="stretch"):
         go(term=group)
@@ -355,6 +371,8 @@ def subject_page(subject: Subject) -> None:
     imgs = subject.image_files()
     st.caption(f"`{subject.path}` · {len(subject.chapters)} chapter PDFs · "
                + (f"{len(imgs)} pictures in `images/`" if subject.images_dir.is_dir() else "no `images/` folder"))
+    if subject.ignored:
+        st.caption(f"Not used ({' / '.join(IGNORE_WORDS)}): " + ", ".join(subject.ignored))
 
     # ---- chapters and what the background writer has done for them
     f1, f2 = st.columns([4, 1], vertical_alignment="bottom")

@@ -12,7 +12,7 @@ from typing import Callable
 
 import pymupdf
 
-from .library import Chapter
+from .library import Chapter, ignore_word
 from .llm import LLM, LLMError, image_bytes
 from .settings import CACHE_DIR
 
@@ -51,6 +51,18 @@ class ChapterData:
     @property
     def text(self) -> str:
         return "\n\n".join(f"[Page {i + 1}]\n{t}" for i, t in enumerate(self.pages) if t.strip())
+
+    @property
+    def heading(self) -> str:
+        """The chapter's title plus the first lines of page 1."""
+        first = next((p for p in self.pages if p.strip()), "")
+        lines = [ln.strip() for ln in first.splitlines() if ln.strip()][:2]
+        return " / ".join([self.title, *lines])
+
+    @property
+    def ignored_because(self) -> str:
+        """The ignore-word (e.g. 'composition') in the heading, or '' if the chapter is used."""
+        return ignore_word(self.heading)
 
     def image_paths(self) -> list[Path]:
         d = CACHE_DIR / "chapters" / self.id
