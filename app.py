@@ -388,6 +388,9 @@ def subject_page(subject: Subject) -> None:
     imgs = subject.image_files()
     st.caption(f"`{subject.path}` · {len(subject.chapters)} chapter PDFs · "
                + (f"{len(imgs)} pictures in `images/`" if subject.images_dir.is_dir() else "no `images/` folder"))
+    if subject.ignored:
+        st.caption(f"🙈 **Left out** ({len(subject.ignored)}), because the file name or the heading inside the "
+                   "PDF says composition or comprehension: " + " · ".join(subject.ignored))
     kinds = subject_of(subject.name)
     st.caption(f"**Question types{'' if kinds.key == 'general' else ' for ' + subject.name}:** "
                + " · ".join(t.label for t in kinds.types))
