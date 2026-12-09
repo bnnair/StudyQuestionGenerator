@@ -48,6 +48,8 @@ body { font-family: "Segoe UI", "Nirmala UI", Mangal, "Noto Sans", "Noto Sans De
 .row { display: flex; justify-content: space-between; align-items: center; gap: 3mm; }
 .line { border-bottom: 1px dotted #444; height: 9mm; }
 .keyline { color: #b00020; margin-top: 1mm; }
+.working { color: #b00020; white-space: pre-wrap; font-family: Consolas, "Courier New", monospace;
+           font-size: 11pt; margin-top: 1mm; padding-left: 3mm; border-left: 2px solid #e0b0b8; }
 table { border-collapse: collapse; width: 100%; margin-top: 1mm; }
 td, th { border: 1px solid #000; padding: 1.5mm 2mm; vertical-align: top; }
 th { background: #f0f0f0; }
@@ -118,7 +120,13 @@ def _tf(items, key, lang):
 def _written(items, key, lang, lines):
     out = []
     for i, it in enumerate(items, 1):
-        tail = f'<div class="keyline">{e(it.get("answer", ""))}</div>' if key else _lines(lines)
+        if key and it.get("working"):
+            tail = (f'<div class="working">{e(it["working"])}</div>'
+                    f'<div class="keyline"><b>Answer:</b> {e(it.get("answer", ""))}</div>')
+        elif key:
+            tail = f'<div class="keyline">{e(it.get("answer", ""))}</div>'
+        else:
+            tail = _lines(lines)
         out.append(_q(i, e(it["q"]) + tail))
     return "".join(out)
 
@@ -251,7 +259,7 @@ def render_html(paper: dict, answer_key: bool = False, school: str = "") -> str:
             inner = _differentiate(items, answer_key, lang, lines)
         elif t == "label_diagram":
             inner = _diagrams(items, answer_key, lang, opts.get("word_bank", True), seed)
-        elif t == "one_word":
+        elif t in ("one_word", "mental_math"):
             inner = "".join(_q(i, f'<div class="row"><span>{e(it["q"])}</span><span class="blank ans">'
                                   f'{e(it["answer"]) if answer_key else "&nbsp;"}</span></div>')
                             for i, it in enumerate(items, 1))

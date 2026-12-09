@@ -13,14 +13,16 @@ from typing import Callable
 from .ingest import ChapterData, caption_images
 from .llm import LLM, LLMError, image_bytes
 from .settings import CACHE_DIR
-from .qtypes import BY_KEY, CUSTOM_FORMAT
+from .qtypes import BY_KEY, CUSTOM_FORMAT, is_math, qtype as qtype_of
 
 log = logging.getLogger(__name__)
 Progress = Callable[[str], None]
 MAX_MATERIAL_CHARS = 60_000
 # question types that can test any single fact, so they can be stretched to cover a whole chapter
 COVERAGE_TYPES = {"mcq", "fill_blank", "true_false", "one_word", "match", "short_answer",
-                  "long_answer", "custom"}
+                  "long_answer", "custom",
+                  "mental_math", "write_directed", "solve", "estimate", "word_problem"}   # maths
+WORKED_TYPES = {"solve", "estimate", "word_problem"}     # maths answers that carry their working
 BATCH = 12  # questions per LLM call in coverage mode (keeps replies short and complete)
 
 
@@ -68,7 +70,7 @@ def _section_spec(p: SectionPlan, opts: PaperOptions) -> str:
         fmt = CUSTOM_FORMAT
         what = f'questions for the section titled "{p.heading}" (answers fit in about {p.lines} lines)'
     else:
-        t = BY_KEY[p.qtype]
+        t = qtype_of(opts.subject, p.qtype)
         fmt = t.item_format
         what = t.label
         if p.qtype == "differentiate":
@@ -79,7 +81,24 @@ def _section_spec(p: SectionPlan, opts: PaperOptions) -> str:
             what += f" (answers of about {p.lines} lines)"
         elif p.qtype == "match":
             what += " (each item is one pair; I will shuffle column B myself)"
+        elif p.qtype == "mental_math":
+            what += " (one-line oral questions a child can answer in the head in under a minute)"
+        elif p.qtype == "solve":
+            what += (" (sums to work out on paper, like 'Arrange and add: 5608 + 2861', 'Multiply: 243 × 6' "
+                     "or 'Divide 728 by 6 and write the quotient and remainder')")
+        elif p.qtype == "estimate":
+            what += " (round off to the nearest tens/hundreds as stated, estimate, and find the actual answer)"
+        elif p.qtype == "word_problem":
+            what += " (short real-life stories, each needing one or two operations)"
     return f'- "{p.key}": exactly {p.count} items — {what}. Each item: {fmt}'
+
+
+MATH_RULES = """
+This is a maths paper. Practise the same skills and question styles as the material, at the same level and
+with numbers of the same size, but use new numbers: do not copy the material's sums. Work out every answer
+step by step and check it again before writing it; a wrong answer in the key is the worst possible mistake.
+Never write a question that needs a picture, abacus, blocks or a table you cannot show in plain text.
+Write × for multiply and ÷ for divide."""
 
 
 def _prompt(material: str, plans: list[SectionPlan], opts: PaperOptions, avoid: list[str],
@@ -94,6 +113,7 @@ def _prompt(material: str, plans: list[SectionPlan], opts: PaperOptions, avoid: 
     if avoid:
         avoid_note = "\nDo not repeat these existing questions:\n" + "\n".join(f"- {q}" for q in avoid[:60])
     extra = f"\nTeacher's instructions: {opts.extra.strip()}" if opts.extra.strip() else ""
+    math_note = MATH_RULES if is_math(opts.subject) else ""
     return f"""STUDY MATERIAL
 <<<
 {material}
@@ -108,7 +128,7 @@ Sections (use exactly these keys and exactly this many items):
 {specs}
 
 Rules: for fill-in-the-blanks, mark each blank with ______ (6 underscores) and give one answer per blank.
-For MCQ the 4 options must be plausible and only one correct. True/false statements should be a mix of true and false.{avoid_note}{targets}
+For MCQ the 4 options must be plausible and only one correct. True/false statements should be a mix of true and false.{math_note}{avoid_note}{targets}
 
 Return ONLY this JSON:
 {{"headings": {{<key>: "<section heading>"}}, "sections": {{{keys}: [items]}}}}"""
@@ -146,7 +166,11 @@ def _norm_item(qtype: str, it: dict) -> dict | None:
         return {"a": str(it.get("a", "")), "b": str(it.get("b", "")), "points": pts} if it.get("a") else None
     if not it.get("q"):
         return None
-    return {"q": str(it["q"]), "answer": str(it.get("answer", ""))}
+    out = {"q": str(it["q"]), "answer": str(it.get("answer", ""))}
+    if qtype in WORKED_TYPES and it.get("working"):
+        w = it["working"]
+        out["working"] = "\n".join(map(str, w)) if isinstance(w, list) else str(w)
+    return out
 
 
 def _ask_sections(llm: LLM, material: str, plans: list[SectionPlan], opts: PaperOptions,
@@ -177,16 +201,28 @@ miss nothing. The material may repeat itself (lesson notes plus worksheets/answe
 one point. Ignore school instructions, headers, dates and marks.
 Write each point as one short, self-contained line in {language}.
 Return JSON: {{"points": ["...", "..."]}}"""
+MATH_POINTS_PROMPT = """STUDY MATERIAL
+<<<
+{material}
+>>>
+This is Std {std} maths material (worksheets, smart sheets, recaps, mental maths and answer keys).
+List EVERY distinct skill or concept a student is expected to practise from it, one per line, e.g.
+"Divide a 3-digit number by a 1-digit number and find the quotient and remainder",
+"Round off a 4-digit number to the nearest hundreds", "Smallest and greatest factor of a number",
+"Word problem using multiplication". Cover every exercise and question style; merge repeats.
+Ignore school instructions, headers, dates and marks.
+Write each point as one short, self-contained line in {language}.
+Return JSON: {{"points": ["...", "..."]}}"""
 
 
-def _points_file(chapters: list[ChapterData], language: str) -> Path:
-    sig = "|".join(f"{c.id}:{c.fingerprint}" for c in chapters) + "|" + language
+def _points_file(chapters: list[ChapterData], language: str, math: bool = False) -> Path:
+    sig = "|".join(f"{c.id}:{c.fingerprint}" for c in chapters) + "|" + language + ("|math" if math else "")
     return CACHE_DIR / "points" / (hashlib.sha1(sig.encode("utf-8")).hexdigest()[:16] + ".json")
 
 
-def cached_key_points(chapters: list[ChapterData], language: str) -> list[str] | None:
+def cached_key_points(chapters: list[ChapterData], language: str, math: bool = False) -> list[str] | None:
     """Key points already listed for this exact version of the chapter(s), without asking the LLM."""
-    f = _points_file(chapters, language)
+    f = _points_file(chapters, language, math)
     try:
         return json.loads(f.read_text(encoding="utf-8")) or None
     except (OSError, ValueError):
@@ -195,11 +231,12 @@ def cached_key_points(chapters: list[ChapterData], language: str) -> list[str] |
 
 def key_points(llm: LLM, chapters: list[ChapterData], opts: PaperOptions, progress: Progress) -> list[str]:
     """The chapter's testable points, cached per chapter selection + PDF version + language."""
-    if pts := cached_key_points(chapters, opts.language):
+    math = is_math(opts.subject)
+    if pts := cached_key_points(chapters, opts.language, math):
         return pts
-    f = _points_file(chapters, opts.language)
+    f = _points_file(chapters, opts.language, math)
     progress("Listing every key point in the chapter…")
-    d = llm.chat_json(POINTS_SYSTEM, POINTS_PROMPT.format(material=_material(chapters), std=opts.std or "",
+    d = llm.chat_json(POINTS_SYSTEM, (MATH_POINTS_PROMPT if math else POINTS_PROMPT).format(material=_material(chapters), std=opts.std or "",
                                                           language=opts.language), temperature=0.2)
     raw = d.get("points", []) if isinstance(d, dict) else d if isinstance(d, list) else []
     pts, seen = [], set()
@@ -358,8 +395,8 @@ def _diagram_items(llm: LLM, chapters: list[ChapterData], subject_images: list[P
 
 # ---------------------------------------------------------------- public API
 
-def _section_dict(p: SectionPlan, items: list, heading: str) -> dict:
-    t = BY_KEY.get(p.qtype)
+def _section_dict(p: SectionPlan, items: list, heading: str, subject: str = "") -> dict:
+    t = qtype_of(subject, p.qtype)
     return {"key": p.key, "type": p.qtype, "heading": heading or (t.label if t else p.key),
             "instructions": t.instructions if t else "", "marks_each": p.marks, "count": p.count,
             "lines": p.lines, "items": items}
@@ -401,7 +438,7 @@ def generate_paper(llm: LLM, chapters: list[ChapterData], subject_images: list[P
     for p in plans:
         if p.count > 0 and items.get(p.key):
             heading = p.heading or (headings.get(p.key, "") if opts.language != "English" else "")
-            sections.append(_section_dict(p, items[p.key], heading))
+            sections.append(_section_dict(p, items[p.key], heading, opts.subject))
     return {
         "title": opts.title, "subject": opts.subject, "std": opts.std, "language": opts.language,
         "chapters": [c.title for c in chapters], "chapter_ids": [c.id for c in chapters],
@@ -440,7 +477,7 @@ def regenerate_section(llm: LLM, paper: dict, key: str, chapters: list[ChapterDa
         if sec:
             sec["items"] = new_items
         else:
-            paper["sections"].append(_section_dict(plan, new_items, plan.heading))
+            paper["sections"].append(_section_dict(plan, new_items, plan.heading, opts.subject))
     paper["warnings"] = warnings
     paper["seed"] = random.randint(1, 10**6)
     if paper.get("coverage", {}).get("points"):
@@ -558,7 +595,7 @@ def paper_from_bank(chapters: list[ChapterData], plans: list[SectionPlan], opts:
         if items.get(p.key):
             hkey = p.qtype if p.qtype != "custom" else f"custom:{p.heading}"
             heading = p.heading or bank.get_heading(opts.language, hkey)
-            sections.append(_section_dict(p, items[p.key], heading))
+            sections.append(_section_dict(p, items[p.key], heading, opts.subject))
     bank.mark_used([it["bank_id"] for s in sections for it in s["items"] if "bank_id" in it])
     return {
         "title": opts.title, "subject": opts.subject, "std": opts.std, "language": opts.language,

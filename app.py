@@ -24,7 +24,7 @@ from qgapp.ingest import ChapterData, fingerprint, ingest, load_cached
 from qgapp.library import IGNORE_WORDS, Chapter, Subject, active_group, list_groups, list_subjects
 from qgapp.llm import LLM, LLMError
 from qgapp.pdf import find_browser, html_to_pdf
-from qgapp.qtypes import BY_LABEL, CUSTOM_LABEL, QTYPES, default_language
+from qgapp.qtypes import BY_LABEL, CUSTOM_LABEL, default_language, is_math, qtype as qtype_of, types_for
 from qgapp.render import render_html, total_marks
 from qgapp.settings import OUTPUT_DIR, Settings, load_settings
 
@@ -278,7 +278,7 @@ def chapter_rows(subject: Subject, chapters: list[Chapter], language: str) -> li
             status = "✅ Complete" if by_writer else "✅ Has questions"
         else:
             status = "🟢 Ready · more coming" + (" (retrying later)" if err else "")
-        pts = cached_key_points([d], language) if d else None
+        pts = cached_key_points([d], language, is_math(subject.name)) if d else None
         tested = len({n for n in s["kp"] if pts and 1 <= n <= len(pts)})
         rows.append({"Chapter": c.display_name, "Title inside the PDF": d.title if d else "",
                      "Status": status, "Questions": s["n"],
@@ -330,9 +330,9 @@ def read_chapters(chs: list[Chapter]) -> list[ChapterData]:
     return out
 
 
-def default_sections() -> list[dict]:
+def default_sections(subject: str) -> list[dict]:
     return [{"Include": t.on, "Question type": t.label, "Heading (optional)": "", "How many": t.count,
-             "Marks each": float(t.marks), "Lines / rows / parts": t.lines} for t in QTYPES]
+             "Marks each": float(t.marks), "Lines / rows / parts": t.lines} for t in types_for(subject)]
 
 
 def build_plans(rows: list[dict]) -> tuple[list[SectionPlan], list[str]]:
@@ -362,8 +362,9 @@ def build_plans(rows: list[dict]) -> tuple[list[SectionPlan], list[str]]:
     return plans, problems
 
 
-def section_name(p: SectionPlan) -> str:
-    return p.heading or next((t.label for t in QTYPES if t.key == p.qtype), p.qtype)
+def section_name(p: SectionPlan, subject: str) -> str:
+    t = qtype_of(subject, p.qtype)
+    return p.heading or (t.label if t else p.qtype)
 
 
 def subject_page(subject: Subject) -> None:
@@ -411,10 +412,11 @@ def subject_page(subject: Subject) -> None:
 
     st.markdown("**Sections**: tick the ones you want and set how many.")
     table = st.data_editor(
-        default_sections(), key="sections_editor", num_rows="dynamic", hide_index=True, width="stretch",
+        default_sections(subject.name), key=f"sections_editor_{'math' if is_math(subject.name) else 'general'}",
+        num_rows="dynamic", hide_index=True, width="stretch",
         column_config={
             "Include": st.column_config.CheckboxColumn(width="small"),
-            "Question type": st.column_config.SelectboxColumn(options=[t.label for t in QTYPES] + [CUSTOM_LABEL],
+            "Question type": st.column_config.SelectboxColumn(options=[t.label for t in types_for(subject.name)] + [CUSTOM_LABEL],
                                                               required=True, width="medium"),
             "Heading (optional)": st.column_config.TextColumn(
                 help="Leave empty for the default heading. Custom sections need one, and are written by the "
@@ -424,7 +426,8 @@ def subject_page(subject: Subject) -> None:
             "Marks each": st.column_config.NumberColumn(min_value=0, max_value=20, step=0.5),
             "Lines / rows / parts": st.column_config.NumberColumn(
                 min_value=0, max_value=15, step=1,
-                help="Written answers: answer lines. Differentiate: rows. Label the diagram: parts to label."),
+                help="Written answers: answer lines (maths sums: working space). Differentiate: rows. "
+                     "Label the diagram: parts to label."),
         })
     plans, problems = build_plans(table)
     for p in problems:
@@ -496,14 +499,14 @@ def subject_page(subject: Subject) -> None:
 
     use_bank = source == "Question bank"
     if use_bank:
-        st.dataframe([{"Section": section_name(p), "In the bank": in_bank[p.key],
+        st.dataframe([{"Section": section_name(p, subject.name), "In the bank": in_bank[p.key],
                        "Paper uses": "auto" if cover_all and p.qtype in COVERAGE_TYPES else p.count}
                       for p in plans], hide_index=True, width="content")
         if unread:
             st.warning("Not read yet: " + ", ".join(c.display_name for c in unread)
                        + ". The background writer will get to it, or use ⏩ under More options.")
         elif missing:
-            st.caption("No questions yet for: " + ", ".join(section_name(p) for p in missing)
+            st.caption("No questions yet for: " + ", ".join(section_name(p, subject.name) for p in missing)
                        + (". The background writer is still working on them" if language
                           == default_language(subject.name) else f". The background writer only writes "
                           f"{default_language(subject.name)}")

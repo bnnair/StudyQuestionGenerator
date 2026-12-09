@@ -32,7 +32,7 @@ from .generator import PaperOptions, SectionPlan, build_bank
 from .ingest import _chapter_dir, fingerprint, ingest, load_cached
 from .library import Chapter, Subject, active_group, list_groups, list_subjects
 from .llm import LLM, LLMError
-from .qtypes import QTYPES, default_language
+from .qtypes import default_language, types_for
 from .settings import APP_DIR, DATA_DIR, SETTINGS_FILE, Settings, load_settings
 
 log = logging.getLogger("qg.worker")
@@ -188,8 +188,20 @@ def library(root: str, term: str = "") -> list[tuple[Subject, Chapter]]:
             if d and d.ignored_because:      # e.g. a composition or comprehension worksheet
                 _drop_ignored(s, c, d.ignored_because)
                 continue
+            _drop_other_types(s, c)
             out.append((s, c))
     return out
+
+
+def _drop_other_types(s: Subject, c: Chapter) -> None:
+    """Remove questions of types the subject no longer uses (e.g. maths banked with the general types
+    before it had its own), and let the writer fill the chapter again with the right ones."""
+    removed = bank.remove_other_types(c.id, {t.key for t in types_for(s.name)})
+    if removed:
+        with closing(bank._connect()) as con, con:
+            con.execute("UPDATE chapter_status SET depth=0 WHERE chapter_id=?", (c.id,))
+        log.info("%s › %s: removed %d questions of types %s papers do not use; they will be rewritten",
+                 s.name, c.display_name, removed, s.name)
 
 
 def _drop_ignored(s: Subject, c: Chapter, word: str) -> None:
@@ -234,7 +246,9 @@ def next_job(items: list[tuple[Subject, Chapter]], depth: int) -> tuple[Job | No
 
 # ---------------------------------------------------------------- doing a job
 
-ALL_TYPES = [SectionPlan(t.key, t.key, "", t.count, float(t.marks), t.lines) for t in QTYPES]
+def bank_types(subject: str) -> list[SectionPlan]:
+    """Every question type the writer banks for a subject."""
+    return [SectionPlan(t.key, t.key, "", t.count, float(t.marks), t.lines) for t in types_for(subject)]
 
 
 def run_job(job: Job, settings: Settings, llm: LLM, done: int, total: int) -> None:
@@ -274,7 +288,7 @@ def run_job(job: Job, settings: Settings, llm: LLM, done: int, total: int) -> No
                         title=s.name)
     log.info("%s: writing questions (pass %d: up to %d per key point, per type)", where, job.depth, job.depth)
     llm.failures = 0
-    added = build_bank(llm, data, s.name, s.image_files(), ALL_TYPES, settings.bank_max_per_type, opts,
+    added = build_bank(llm, data, s.name, s.image_files(), bank_types(s.name), settings.bank_max_per_type, opts,
                        progress, per_point=job.depth)
     log.info("%s: added %s", where, ", ".join(f"{v} {k}" for k, v in added.items() if v) or "nothing (already full)")
     if llm.failures and fails() < 2:

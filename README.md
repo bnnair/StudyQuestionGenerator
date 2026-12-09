@@ -9,6 +9,11 @@ then takes a second: pick chapters, tick question types, print.
 - **Question types:** multiple choice, fill in the blanks, true/false, one-word answers, match the
   following, differentiate between, label the diagram, short and long answers, plus custom sections such
   as *Write the opposites*.
+- **Maths has its own types**, following the school's smart sheets and recaps: mental maths (½ mark each),
+  MCQ, fill in the blanks, match the following, write as directed (number names, expanded form, Roman
+  numerals, factors…), solve with working, round off and estimate, and word problems. The answer key shows
+  the working. A subject folder named `Math`, `Maths` or `Mathematics` uses these. Questions banked for maths
+  with the general types are removed and rewritten automatically.
 - **Whole-chapter coverage:** the AI lists every key point in a chapter, and a paper can be made with
   one question for each point.
 - **Diagrams:** pictures are taken from the PDFs (and from an `images` folder). The printed labels are
@@ -175,7 +180,7 @@ qgapp/
   library.py          finds terms, subjects and chapter PDFs
   ingest.py           PDF text and picture extraction, OCR of scanned pages, picture captions
   llm.py              OpenAI-compatible client for the hub (retries, JSON parsing)
-  qtypes.py           question types and their JSON formats
+  qtypes.py           question types (general and maths) and their JSON formats
   generator.py        key points, question writing, coverage, bank building, papers from the bank
   bank.py             SQLite question bank and the writer's progress tables
   worker.py           background writer (python -m qgapp.worker)

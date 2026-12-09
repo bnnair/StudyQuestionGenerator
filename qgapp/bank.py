@@ -273,6 +273,16 @@ def clear(chapter_ids: list[str], language: str, qtype: str | None = None) -> No
         con.execute(sql, args)
 
 
+def remove_other_types(chapter_id: str, keep: set[str]) -> int:
+    """Delete a chapter's questions whose type is not in `keep` (custom sections are kept).
+    Used when a subject's question types change, e.g. maths moving to its own types."""
+    q = ",".join("?" * len(keep))
+    with closing(_connect()) as con, con:
+        cur = con.execute(f"DELETE FROM questions WHERE chapter_id=? AND qtype!='custom' AND qtype NOT IN ({q})",
+                          (chapter_id, *keep))
+        return cur.rowcount
+
+
 # ---------------------------------------------------------------- section headings per language
 # (non-English papers use the heading the LLM wrote in that language when the bank was built)
 
