@@ -199,6 +199,10 @@ HINDI = [
            "विराम चिह्न, शुद्ध वर्तनी, सही क्रम वाला वाक्य"),
     word("word_meaning", "Word meanings (शब्दार्थ)", "", "a word from the lesson; the answer is its meaning",
          on=False, heading="शब्दार्थ लिखिए"),
+    T("idiom", "Idioms (मुहावरे)", "", "written", 3, 2, 2, False, heading="मुहावरों के अर्थ लिखकर वाक्य में प्रयोग कीजिए",
+      hint="a Hindi मुहावरा from the lesson, or one a Std 4 student learns; the answer gives its meaning and "
+           "a simple sentence using it",
+      fmt='{"q": "the मुहावरा", "answer": "अर्थ – its meaning; वाक्य – a sentence using it"}'),
     message("Lesson's message (पाठ से सीख)", heading="इस पाठ से हमें क्या सीख मिलती है?"),
 ]
 

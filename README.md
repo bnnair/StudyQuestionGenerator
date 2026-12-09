@@ -61,7 +61,7 @@ with any other name gets the general list. **Bold** types are ticked by default.
 | SST (`SST`, `Social Studies`, `Social Science`) | **MCQ**, **fill in the blanks**, **true/false**, match, **name the following**, explain the terms, **state the difference**, **label the picture / map**, think and answer (HOTS), **answer the questions**, answer in detail, give reasons |
 | Computers | **MCQ**, **fill in the blanks**, true/false, **keyboard shortcuts**, **answer in one or two lines**, define, answer with steps / lists, differentiate, label the picture |
 | English | **Read the extract and answer**, **MCQ** and **fill in the blanks** on the lesson, **answer the questions**, **message of the lesson**, character trait, **word meanings**, opposites, **grammar MCQ**, **grammar fill in the blanks** |
-| Hindi | **सही उत्तर चुनिए**, **रिक्त स्थान**, **प्रश्नों के उत्तर**, पढ़कर उत्तर लिखिए, **पर्यायवाची**, **विलोम**, **वचन**, लिंग, **व्याकरण** (MCQ), शब्दार्थ, पाठ से सीख |
+| Hindi | **सही उत्तर चुनिए**, **रिक्त स्थान**, **प्रश्नों के उत्तर**, पढ़कर उत्तर लिखिए, **पर्यायवाची**, **विलोम**, **वचन**, लिंग, **व्याकरण** (MCQ), शब्दार्थ, मुहावरे (अर्थ और वाक्य), पाठ से सीख |
 | Marathi | **योग्य पर्याय**, **रिकाम्या जागी**, **प्रश्नांची उत्तरे**, उतारा, **समानार्थी**, **विरुद्धार्थी**, **लिंग**, **वचन**, **व्याकरण** (सर्वनाम, विशेषण, क्रियापद, क्रियाविशेषण), काळ बदला, म्हण, शब्दसमूहाबद्दल एक शब्द, इंग्रजी शब्दांचे मराठी अर्थ, शिकवण |
 
 Maths answer keys show the working; Hindi and Marathi sections are printed with the school's own headings.
