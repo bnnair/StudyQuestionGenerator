@@ -13,16 +13,14 @@ from typing import Callable
 from .ingest import ChapterData, caption_images
 from .llm import LLM, LLMError, image_bytes
 from .settings import CACHE_DIR
-from .qtypes import BY_KEY, CUSTOM_FORMAT, is_math, qtype as qtype_of
+from .qtypes import BY_KEY, COVERAGE_KINDS, CUSTOM_FORMAT, default_language, is_math, kind_of, subject_of, \
+    qtype as qtype_of
 
 log = logging.getLogger(__name__)
 Progress = Callable[[str], None]
 MAX_MATERIAL_CHARS = 60_000
 # question types that can test any single fact, so they can be stretched to cover a whole chapter
-COVERAGE_TYPES = {"mcq", "fill_blank", "true_false", "one_word", "match", "short_answer",
-                  "long_answer", "custom",
-                  "mental_math", "write_directed", "solve", "estimate", "word_problem"}   # maths
-WORKED_TYPES = {"solve", "estimate", "word_problem"}     # maths answers that carry their working
+COVERAGE_TYPES = {k for k, t in BY_KEY.items() if t.kind in COVERAGE_KINDS} | {"custom"}
 BATCH = 12  # questions per LLM call in coverage mode (keeps replies short and complete)
 
 
@@ -72,33 +70,15 @@ def _section_spec(p: SectionPlan, opts: PaperOptions) -> str:
     else:
         t = qtype_of(opts.subject, p.qtype)
         fmt = t.item_format
-        what = t.label
-        if p.qtype == "differentiate":
-            what += f" ({p.lines} points of difference each)"
-        elif p.qtype == "short_answer":
-            what += " (answers of 1–2 sentences)"
-        elif p.qtype == "long_answer":
-            what += f" (answers of about {p.lines} lines)"
-        elif p.qtype == "match":
-            what += " (each item is one pair; I will shuffle column B myself)"
-        elif p.qtype == "mental_math":
-            what += " (one-line oral questions a child can answer in the head in under a minute)"
-        elif p.qtype == "solve":
-            what += (" (sums to work out on paper, like 'Arrange and add: 5608 + 2861', 'Multiply: 243 × 6' "
-                     "or 'Divide 728 by 6 and write the quotient and remainder')")
-        elif p.qtype == "estimate":
-            what += " (round off to the nearest tens/hundreds as stated, estimate, and find the actual answer)"
-        elif p.qtype == "word_problem":
-            what += " (short real-life stories, each needing one or two operations)"
+        notes = [t.hint] if t.hint else []
+        if t.kind == "differentiate":
+            notes.append(f"{p.lines} points of difference each")
+        elif t.kind == "match":
+            notes.append("each item is one pair; I will shuffle column B myself")
+        elif t.kind == "written" and p.lines >= 4:
+            notes.append(f"answers of about {p.lines} lines")
+        what = f'"{t.label}"' + (f" ({'; '.join(notes)})" if notes else "")
     return f'- "{p.key}": exactly {p.count} items — {what}. Each item: {fmt}'
-
-
-MATH_RULES = """
-This is a maths paper. Practise the same skills and question styles as the material, at the same level and
-with numbers of the same size, but use new numbers: do not copy the material's sums. Work out every answer
-step by step and check it again before writing it; a wrong answer in the key is the worst possible mistake.
-Never write a question that needs a picture, abacus, blocks or a table you cannot show in plain text.
-Write × for multiply and ÷ for divide."""
 
 
 def _prompt(material: str, plans: list[SectionPlan], opts: PaperOptions, avoid: list[str],
@@ -113,7 +93,7 @@ def _prompt(material: str, plans: list[SectionPlan], opts: PaperOptions, avoid: 
     if avoid:
         avoid_note = "\nDo not repeat these existing questions:\n" + "\n".join(f"- {q}" for q in avoid[:60])
     extra = f"\nTeacher's instructions: {opts.extra.strip()}" if opts.extra.strip() else ""
-    math_note = MATH_RULES if is_math(opts.subject) else ""
+    rules = subject_of(opts.subject).rules
     return f"""STUDY MATERIAL
 <<<
 {material}
@@ -128,7 +108,7 @@ Sections (use exactly these keys and exactly this many items):
 {specs}
 
 Rules: for fill-in-the-blanks, mark each blank with ______ (6 underscores) and give one answer per blank.
-For MCQ the 4 options must be plausible and only one correct. True/false statements should be a mix of true and false.{math_note}{avoid_note}{targets}
+For MCQ the 4 options must be plausible and only one correct. True/false statements should be a mix of true and false.{rules}{avoid_note}{targets}
 
 Return ONLY this JSON:
 {{"headings": {{<key>: "<section heading>"}}, "sections": {{{keys}: [items]}}}}"""
@@ -137,7 +117,8 @@ Return ONLY this JSON:
 def _norm_item(qtype: str, it: dict) -> dict | None:
     if not isinstance(it, dict):
         return None
-    if qtype == "mcq":
+    kind = kind_of(qtype)
+    if kind == "mcq":
         opts = [str(o) for o in it.get("options", [])][:4]
         if not it.get("q") or len(opts) < 2:
             return None
@@ -148,26 +129,30 @@ def _norm_item(qtype: str, it: dict) -> dict | None:
             ans = next((i for i, o in enumerate(opts) if o.strip().lower() == a.strip().lower()),
                        "abcd".find(a.strip().lower()[:1]) if a else 0)
         return {"q": str(it["q"]), "options": opts, "answer": max(0, min(len(opts) - 1, ans))}
-    if qtype == "fill_blank":
+    if kind == "fill":
         q = str(it.get("q", ""))
         answers = it.get("answers", it.get("answer", []))
         if isinstance(answers, str):
             answers = [answers]
         return {"q": q, "answers": [str(a) for a in answers]} if q else None
-    if qtype == "true_false":
+    if kind == "tf":
         a = it.get("answer")
         if isinstance(a, str):
             a = a.strip().lower() in ("true", "t", "yes", "सही", "बरोबर")
         return {"q": str(it.get("q", "")), "answer": bool(a)} if it.get("q") else None
-    if qtype == "match":
+    if kind == "match":
         return {"left": str(it.get("left", "")), "right": str(it.get("right", ""))} if it.get("left") else None
-    if qtype == "differentiate":
+    if kind == "differentiate":
         pts = [[str(x) for x in p][:2] for p in it.get("points", []) if isinstance(p, (list, tuple)) and len(p) >= 2]
         return {"a": str(it.get("a", "")), "b": str(it.get("b", "")), "points": pts} if it.get("a") else None
+    if kind == "extract":
+        qs = [{"q": str(x.get("q", "")), "answer": str(x.get("answer", ""))}
+              for x in it.get("questions", []) if isinstance(x, dict) and x.get("q")]
+        return {"extract": str(it["extract"]).strip(), "questions": qs[:4]} if it.get("extract") and qs else None
     if not it.get("q"):
         return None
     out = {"q": str(it["q"]), "answer": str(it.get("answer", ""))}
-    if qtype in WORKED_TYPES and it.get("working"):
+    if kind == "worked" and it.get("working"):
         w = it["working"]
         out["working"] = "\n".join(map(str, w)) if isinstance(w, list) else str(w)
     return out
@@ -292,7 +277,7 @@ def _cover_section(llm: LLM, material: str, plan: SectionPlan, opts: PaperOption
         missing: list[list[int]] = []
         for b in range(0, len(todo), BATCH):
             batch = todo[b:b + BATCH]
-            name = plan.heading or (BY_KEY[plan.qtype].label if plan.qtype in BY_KEY else plan.key)
+            name = plan.heading or (qtype_of(opts.subject, plan.qtype).label if plan.qtype in BY_KEY else plan.key)
             progress(f"{name}: writing questions {len(out) + 1}–{len(out) + len(batch)} "
                      f"of {len(plan.groups)}" + (" (filling gaps)" if attempt else ""))
             sub = replace(plan, count=len(batch))
@@ -397,9 +382,16 @@ def _diagram_items(llm: LLM, chapters: list[ChapterData], subject_images: list[P
 
 def _section_dict(p: SectionPlan, items: list, heading: str, subject: str = "") -> dict:
     t = qtype_of(subject, p.qtype)
-    return {"key": p.key, "type": p.qtype, "heading": heading or (t.label if t else p.key),
+    return {"key": p.key, "type": p.qtype, "kind": t.kind if t else "written",
+            "heading": heading or (t.printed if t else p.key),
             "instructions": t.instructions if t else "", "marks_each": p.marks, "count": p.count,
             "lines": p.lines, "items": items}
+
+
+def _fixed_heading(p: SectionPlan, opts: PaperOptions) -> str:
+    """The school's own heading for a Hindi / Marathi section, on a paper in that language."""
+    t = qtype_of(opts.subject, p.qtype)
+    return t.heading if t and t.heading and opts.language == default_language(opts.subject) else ""
 
 
 def generate_paper(llm: LLM, chapters: list[ChapterData], subject_images: list[Path],
@@ -426,7 +418,7 @@ def generate_paper(llm: LLM, chapters: list[ChapterData], subject_images: list[P
         headings.update(heads)
         for p in text_plans:
             if len(items.get(p.key, [])) < p.count:
-                name = p.heading or (BY_KEY[p.qtype].label if p.qtype in BY_KEY else p.key)
+                name = p.heading or (qtype_of(opts.subject, p.qtype).label if p.qtype in BY_KEY else p.key)
                 warnings.append(f"{name}: got "
                                 f"{len(items.get(p.key, []))} of {p.count} questions.")
     for p in plans:
@@ -437,7 +429,7 @@ def generate_paper(llm: LLM, chapters: list[ChapterData], subject_images: list[P
     sections = []
     for p in plans:
         if p.count > 0 and items.get(p.key):
-            heading = p.heading or (headings.get(p.key, "") if opts.language != "English" else "")
+            heading = p.heading or _fixed_heading(p, opts) or (headings.get(p.key, "") if opts.language != "English" else "")
             sections.append(_section_dict(p, items[p.key], heading, opts.subject))
     return {
         "title": opts.title, "subject": opts.subject, "std": opts.std, "language": opts.language,
@@ -487,12 +479,12 @@ def regenerate_section(llm: LLM, paper: dict, key: str, chapters: list[ChapterDa
 
 # ---------------------------------------------------------------- question bank
 
-TYPE_LIMITS = {"label_diagram": 3, "differentiate": 8, "long_answer": 10}  # per chapter in the bank
 
 
 def bank_target(qtype: str, n_points: int, target: int, per_point: int = 0) -> int:
     """How many questions of a type the bank should hold for one chapter."""
-    cap = min(target, TYPE_LIMITS.get(qtype, target))
+    limit = BY_KEY[qtype].limit if qtype in BY_KEY else 0
+    cap = min(target, limit or target)
     if per_point and qtype in COVERAGE_TYPES and n_points:
         cap = min(cap, max(5, per_point * n_points))
     return cap
@@ -511,7 +503,7 @@ def build_bank(llm: LLM, chapter: ChapterData, subject: str, subject_images: lis
     term = bank.term_of(chapter.source)
     points = key_points(llm, [chapter], opts, progress)
     for t in types:
-        name = t.heading or (BY_KEY[t.qtype].label if t.qtype in BY_KEY else t.key)
+        name = t.heading or (qtype_of(opts.subject, t.qtype).label if t.qtype in BY_KEY else t.key)
         cap = bank_target(t.qtype, len(points), target, per_point)
         have = bank.list_questions([chapter.id], opts.language, {chapter.id: chapter.fingerprint}, term)
         mine = [r for r in have if r["qtype"] == t.qtype and r["heading"] == (t.heading if t.qtype == "custom" else "")]
@@ -528,7 +520,8 @@ def build_bank(llm: LLM, chapter: ChapterData, subject: str, subject_images: lis
                     hits[n] = hits.get(n, 0) + 1
             order = sorted(hits, key=lambda n: (hits[n], n))       # least-covered points first
             groups = [[order[i % len(order)]] for i in range(need)]
-            avoid = [json.loads(r["item"]).get("q", "")[:120] for r in mine][-60:]
+            avoid = [(lambda it: it.get("q") or it.get("extract", ""))(json.loads(r["item"]))[:120]
+                     for r in mine][-60:]
             plan = replace(t, count=need, groups=groups)
             items, heading = _cover_section(llm, material, plan, opts, points, progress, avoid)
         elif t.qtype == "label_diagram":
@@ -582,7 +575,7 @@ def paper_from_bank(chapters: list[ChapterData], plans: list[SectionPlan], opts:
             for it in items[p.key]:
                 it.pop("kp", None)
         if len(items[p.key]) < p.count:
-            name = p.heading or (BY_KEY[p.qtype].label if p.qtype in BY_KEY else p.key)
+            name = p.heading or (qtype_of(opts.subject, p.qtype).label if p.qtype in BY_KEY else p.key)
             hint = ("Add a labelled diagram to the subject's images folder, or check the chapter has pictures."
                     if p.qtype == "label_diagram" else
                     "Custom sections are not banked: choose 'New AI questions' to write them." if p.qtype == "custom"
@@ -594,7 +587,7 @@ def paper_from_bank(chapters: list[ChapterData], plans: list[SectionPlan], opts:
     for p in final_plans:
         if items.get(p.key):
             hkey = p.qtype if p.qtype != "custom" else f"custom:{p.heading}"
-            heading = p.heading or bank.get_heading(opts.language, hkey)
+            heading = p.heading or _fixed_heading(p, opts) or bank.get_heading(opts.language, hkey)
             sections.append(_section_dict(p, items[p.key], heading, opts.subject))
     bank.mark_used([it["bank_id"] for s in sections for it in s["items"] if "bank_id" in it])
     return {

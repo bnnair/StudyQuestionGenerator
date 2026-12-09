@@ -24,7 +24,7 @@ from qgapp.ingest import ChapterData, fingerprint, ingest, load_cached
 from qgapp.library import IGNORE_WORDS, Chapter, Subject, active_group, list_groups, list_subjects
 from qgapp.llm import LLM, LLMError
 from qgapp.pdf import find_browser, html_to_pdf
-from qgapp.qtypes import BY_LABEL, CUSTOM_LABEL, default_language, is_math, qtype as qtype_of, types_for
+from qgapp.qtypes import CUSTOM_LABEL, default_language, is_math, qtype as qtype_of, subject_of, types_for
 from qgapp.render import render_html, total_marks
 from qgapp.settings import OUTPUT_DIR, Settings, load_settings
 
@@ -335,7 +335,8 @@ def default_sections(subject: str) -> list[dict]:
              "Marks each": float(t.marks), "Lines / rows / parts": t.lines} for t in types_for(subject)]
 
 
-def build_plans(rows: list[dict]) -> tuple[list[SectionPlan], list[str]]:
+def build_plans(rows: list[dict], subject: str) -> tuple[list[SectionPlan], list[str]]:
+    by_label = {t.label: t for t in types_for(subject)}
     plans, problems, used = [], [], {}
     for r in rows:
         if not r.get("Include") or not r.get("Question type"):
@@ -349,11 +350,13 @@ def build_plans(rows: list[dict]) -> tuple[list[SectionPlan], list[str]]:
                 problems.append("A custom section needs a heading, e.g. 'Write the opposites'.")
                 continue
             qtype = "custom"
+        elif label in by_label:
+            qtype = by_label[label].key
         else:
-            qtype = BY_LABEL[label].key
+            continue
         used[qtype] = used.get(qtype, 0) + 1
         key = qtype if used[qtype] == 1 else f"{qtype}_{used[qtype]}"
-        default_lines = BY_LABEL[label].lines if label in BY_LABEL else 2
+        default_lines = by_label[label].lines if label in by_label else 2
         lines = r.get("Lines / rows / parts")
         lines = int(lines) if lines not in (None, "") else default_lines
         if qtype == "label_diagram":
@@ -372,6 +375,9 @@ def subject_page(subject: Subject) -> None:
     imgs = subject.image_files()
     st.caption(f"`{subject.path}` · {len(subject.chapters)} chapter PDFs · "
                + (f"{len(imgs)} pictures in `images/`" if subject.images_dir.is_dir() else "no `images/` folder"))
+    kinds = subject_of(subject.name)
+    st.caption(f"**Question types{'' if kinds.key == 'general' else ' for ' + subject.name}:** "
+               + " · ".join(t.label for t in kinds.types))
     if subject.ignored:
         st.caption(f"Not used ({' / '.join(IGNORE_WORDS)}): " + ", ".join(subject.ignored))
 
@@ -412,7 +418,7 @@ def subject_page(subject: Subject) -> None:
 
     st.markdown("**Sections**: tick the ones you want and set how many.")
     table = st.data_editor(
-        default_sections(subject.name), key=f"sections_editor_{'math' if is_math(subject.name) else 'general'}",
+        default_sections(subject.name), key=f"sections_editor_{subject_of(subject.name).key}",
         num_rows="dynamic", hide_index=True, width="stretch",
         column_config={
             "Include": st.column_config.CheckboxColumn(width="small"),
@@ -429,7 +435,7 @@ def subject_page(subject: Subject) -> None:
                 help="Written answers: answer lines (maths sums: working space). Differentiate: rows. "
                      "Label the diagram: parts to label."),
         })
-    plans, problems = build_plans(table)
+    plans, problems = build_plans(table, subject.name)
     for p in problems:
         st.warning(p)
 

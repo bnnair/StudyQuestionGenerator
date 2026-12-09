@@ -10,7 +10,7 @@ from pathlib import Path
 from PIL import Image
 
 from .llm import data_url, image_bytes
-from .qtypes import TF_WORDS
+from .qtypes import TF_WORDS, kind_of
 
 BLANK_RE = re.compile(r"_{3,}|\.{5,}|…{2,}")
 ROMAN = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII"]
@@ -57,6 +57,9 @@ th { background: #f0f0f0; }
 .match td.mid { width: 22mm; }
 .diagram { break-inside: avoid; margin: 1mm 0 4mm; }
 .diagram svg { width: 100%; max-width: 170mm; display: block; margin: 0 auto; }
+.extract { border-left: 3px solid #000; padding: 1mm 0 1mm 4mm; margin: 1mm 0 2mm; white-space: pre-wrap;
+           font-style: italic; }
+.subq { margin: 0 0 2.5mm 2mm; break-inside: avoid; }
 .wordbank { border: 1px dashed #000; padding: 1.5mm 3mm; margin: 2mm 0; font-size: 11.5pt; }
 .labels { display: grid; grid-template-columns: 1fr 1fr; gap: 3mm 8mm; margin-top: 2mm; }
 .labels div { display: flex; gap: 2mm; align-items: flex-end; }
@@ -128,6 +131,18 @@ def _written(items, key, lang, lines):
         else:
             tail = _lines(lines)
         out.append(_q(i, e(it["q"]) + tail))
+    return "".join(out)
+
+
+def _extracts(items, key, lines):
+    out = []
+    for i, it in enumerate(items, 1):
+        qs = []
+        for j, x in enumerate(it["questions"]):
+            tail = f'<div class="keyline">{e(x.get("answer", ""))}</div>' if key else _lines(lines)
+            qs.append(f'<div class="subq"><b>({"abcdefgh"[j]})</b> {e(x["q"])}{tail}</div>')
+        body = f'<div class="extract">{e(it["extract"])}</div>{"".join(qs)}'
+        out.append(_q(i, body) if len(items) > 1 else body)
     return "".join(out)
 
 
@@ -246,25 +261,28 @@ def render_html(paper: dict, answer_key: bool = False, school: str = "") -> str:
 
     body = []
     for n, s in enumerate(paper["sections"]):
-        items, t, lines = s["items"], s["type"], int(s.get("lines", 2))
+        items, lines = s["items"], int(s.get("lines", 2))
+        t = s.get("kind") or kind_of(s["type"])
         if t == "mcq":
             inner = _mcq(items, answer_key, lang)
-        elif t == "fill_blank":
+        elif t == "fill":
             inner = _fill(items, answer_key, lang)
-        elif t == "true_false":
+        elif t == "tf":
             inner = _tf(items, answer_key, lang)
         elif t == "match":
             inner = _match(items, answer_key, lang, seed)
         elif t == "differentiate":
             inner = _differentiate(items, answer_key, lang, lines)
-        elif t == "label_diagram":
+        elif t == "diagram":
             inner = _diagrams(items, answer_key, lang, opts.get("word_bank", True), seed)
-        elif t in ("one_word", "mental_math"):
+        elif t == "extract":
+            inner = _extracts(items, answer_key, max(1, lines))
+        elif t == "oneline" and lines <= 1 and all(len(it.get("q", "")) < 70 for it in items):
             inner = "".join(_q(i, f'<div class="row"><span>{e(it["q"])}</span><span class="blank ans">'
                                   f'{e(it["answer"]) if answer_key else "&nbsp;"}</span></div>')
                             for i, it in enumerate(items, 1))
         else:
-            inner = _written(items, answer_key, lang, lines)
+            inner = _written(items, answer_key, lang, max(lines, 1) if t == "oneline" else lines)
         sec_marks = s["marks_each"] * len(items)
         marks_txt = f'[{len(items)} × {_marks(s["marks_each"])} = {_marks(sec_marks)}]' if len(items) > 1 \
             else f'[{_marks(sec_marks)}]'

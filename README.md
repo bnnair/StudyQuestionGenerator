@@ -6,14 +6,9 @@ the same sheet, with a separate **answer key**.
 A background writer reads every chapter PDF in the default term folder and fills a **question bank**. Making a paper
 then takes a second: pick chapters, tick question types, print.
 
-- **Question types:** multiple choice, fill in the blanks, true/false, one-word answers, match the
-  following, differentiate between, label the diagram, short and long answers, plus custom sections such
-  as *Write the opposites*.
-- **Maths has its own types**, following the school's smart sheets and recaps: mental maths (½ mark each),
-  MCQ, fill in the blanks, match the following, write as directed (number names, expanded form, Roman
-  numerals, factors…), solve with working, round off and estimate, and word problems. The answer key shows
-  the working. A subject folder named `Math`, `Maths` or `Mathematics` uses these. Questions banked for maths
-  with the general types are removed and rewritten automatically.
+- **Question types per subject**, following the styles in each subject's own worksheets, smart sheets,
+  recaps and answer keys (see the table below). Every subject page lists only its own types, and custom
+  sections such as *Write the opposites* can be added to any paper.
 - **Whole-chapter coverage:** the AI lists every key point in a chapter, and a paper can be made with
   one question for each point.
 - **Diagrams:** pictures are taken from the PDFs (and from an `images` folder). The printed labels are
@@ -51,6 +46,25 @@ If the AI doesn't answer after 3 tries, the writer waits 5–10 minutes and then
 doing this until the hub answers, so a hub outage leaves no gaps in the bank. The sidebar shows the
 countdown. In the app itself, where someone is waiting, a failing AI call gives up after 3 tries and
 shows the error.
+
+## Question types per subject
+
+Taken from the question styles in each subject's PDFs. The subject is recognised by its folder name; a folder
+with any other name gets the general list. **Bold** types are ticked by default.
+
+| Subject (folder names) | Question types |
+|---|---|
+| Maths (`Math`, `Maths`, `Mathematics`) | **Mental maths** (½ mark), **MCQ**, **fill in the blanks**, match, **write as directed** (number names, expanded form, Roman numerals, factors…), **solve with working**, round off and estimate, **word problems** |
+| Science | **MCQ**, **fill in the blanks**, **true/false**, match, **name the following**, **give reasons**, **differentiate**, **label the diagram**, think and answer, **answer the questions**, answer in detail, define |
+| SST (`SST`, `Social Studies`, `Social Science`) | **MCQ**, **fill in the blanks**, **true/false**, match, **name the following**, explain the terms, **state the difference**, **label the picture / map**, think and answer (HOTS), **answer the questions**, answer in detail, give reasons |
+| Computers | **MCQ**, **fill in the blanks**, true/false, **keyboard shortcuts**, **answer in one or two lines**, define, answer with steps / lists, differentiate, label the picture |
+| English | **Read the extract and answer**, **MCQ** and **fill in the blanks** on the lesson, **answer the questions**, **message of the lesson**, character trait, **word meanings**, opposites, **grammar MCQ**, **grammar fill in the blanks** |
+| Hindi | **सही उत्तर चुनिए**, **रिक्त स्थान**, **प्रश्नों के उत्तर**, पढ़कर उत्तर लिखिए, **पर्यायवाची**, **विलोम**, **वचन**, लिंग, **व्याकरण** (MCQ), शब्दार्थ, पाठ से सीख |
+| Marathi | **योग्य पर्याय**, **रिकाम्या जागी**, **प्रश्नांची उत्तरे**, उतारा, **समानार्थी**, **विरुद्धार्थी**, **लिंग**, **वचन**, **व्याकरण** (सर्वनाम, विशेषण, क्रियापद, क्रियाविशेषण), काळ बदला, म्हण, शब्दसमूहाबद्दल एक शब्द, इंग्रजी शब्दांचे मराठी अर्थ, शिकवण |
+
+Maths answer keys show the working; Hindi and Marathi sections are printed with the school's own headings.
+When a subject's list changes, the background writer removes that subject's questions of types it no longer
+uses and writes the new ones. The lists live in `qgapp/qtypes.py`.
 
 ## Library layout
 
