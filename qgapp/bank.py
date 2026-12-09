@@ -3,6 +3,7 @@ at random (least-used first, spread over the chapter's key points) to make paper
 from __future__ import annotations
 
 import json
+import logging
 import random
 import sqlite3
 from contextlib import closing
@@ -70,8 +71,26 @@ def _connect() -> sqlite3.Connection:
         con.execute("ALTER TABLE questions ADD COLUMN term TEXT NOT NULL DEFAULT ''")
     con.execute("CREATE INDEX IF NOT EXISTS ix_term ON questions (term, language)")
     _backfill_terms(con)
+    if con.execute("PRAGMA user_version").fetchone()[0] < 1:
+        _drop_old_maths(con)
+        con.execute("PRAGMA user_version = 1")
     con.commit()
     return con
+
+
+def _drop_old_maths(con: sqlite3.Connection) -> None:
+    """One-time clean-up: maths questions banked before maths had its own types and rules (some even
+    ask about pictures the child cannot see). The writer rewrites those chapters with the maths types."""
+    from .qtypes import MATH_SUBJECTS
+    q = ",".join("?" * len(MATH_SUBJECTS))
+    ids = [r[0] for r in con.execute(f"SELECT DISTINCT chapter_id FROM questions WHERE lower(subject) IN ({q})",
+                                     tuple(MATH_SUBJECTS))]
+    if ids:
+        marks = ",".join("?" * len(ids))
+        con.execute(f"DELETE FROM questions WHERE chapter_id IN ({marks})", ids)
+        con.execute(f"DELETE FROM chapter_status WHERE chapter_id IN ({marks})", ids)
+        logging.getLogger(__name__).info("Removed the old maths questions of %d chapter(s); they will be "
+                                         "rewritten with the maths question types", len(ids))
 
 
 def term_of(pdf_path: str | Path) -> str:
