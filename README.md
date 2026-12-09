@@ -38,8 +38,10 @@ Library folder ──► background writer (qgapp/worker.py) ──► question 
    chapters. **New AI questions** can also write a fresh paper on demand.
 
 The writer starts when the app starts, picks up where it stopped after a restart, and keeps running
-while the app is up. When it has finished, it checks the folders every 5 minutes for new PDFs. If a PDF
-changes, that chapter's old questions are dropped and it is done again. A PDF that can't be read is
+while the app is up. It looks at the folder again before every job, and every minute once it has finished,
+so a PDF pasted into the folder is noticed within a minute or so (no restart needed). New PDFs are read
+before anything else. The writer knows a PDF by its file size and modified time: if a PDF changes, that
+chapter's old questions are dropped and it is done again. A PDF that can't be read is
 retried later, with growing delays, without holding up the others.
 
 If the AI doesn't answer after 3 tries, the writer waits 5–10 minutes and then tries again. It keeps
@@ -63,8 +65,23 @@ with any other name gets the general list. **Bold** types are ticked by default.
 | Marathi | **योग्य पर्याय**, **रिकाम्या जागी**, **प्रश्नांची उत्तरे**, उतारा, **समानार्थी**, **विरुद्धार्थी**, **लिंग**, **वचन**, **व्याकरण** (सर्वनाम, विशेषण, क्रियापद, क्रियाविशेषण), काळ बदला, म्हण, शब्दसमूहाबद्दल एक शब्द, इंग्रजी शब्दांचे मराठी अर्थ, शिकवण |
 
 Maths answer keys show the working; Hindi and Marathi sections are printed with the school's own headings.
-When a subject's list changes, the background writer removes that subject's questions of types it no longer
-uses and writes the new ones. The lists live in `qgapp/qtypes.py`.
+The lists live in `qgapp/qtypes.py`.
+
+**Each PDF gets only the types that suit it.** When a PDF is read, the AI is shown the subject's list and
+chooses the types the PDF uses or suits (a grammar worksheet gets the grammar types, a story gets questions
+on the story and its words, a sheet of sums gets sums). The writer banks only those. PDFs read before this
+existed are checked once in the background.
+
+- The chapter table's **Question types** column shows how many types each PDF uses (✋ = chosen by hand).
+- To change them, select one chapter and open **More options → Question types for this PDF**. Saving
+  removes the questions of types you took out and writes the ones you added; **Use the AI's choice** undoes it.
+- When making a paper, the sections the selected chapters use are ticked.
+- If the AI finds a question style in a PDF that is not on the subject's list, it is noted in the writer's log
+  and on the subject page. New types are added to `qgapp/qtypes.py` by hand, since each needs its own print
+  layout.
+
+When a subject's list or a PDF's types change, the writer removes the questions of types no longer used and
+writes the new ones.
 
 ## Library layout
 

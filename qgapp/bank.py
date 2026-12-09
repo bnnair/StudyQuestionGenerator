@@ -49,6 +49,8 @@ CREATE TABLE IF NOT EXISTS worker (
     chapter_id TEXT, done INTEGER, total INTEGER
 );
 CREATE TABLE IF NOT EXISTS queue (chapter_id TEXT PRIMARY KEY, added REAL);
+-- question types chosen by hand for a chapter (instead of the AI's choice)
+CREATE TABLE IF NOT EXISTS chapter_types (chapter_id TEXT PRIMARY KEY, types TEXT NOT NULL);
 """
 _ready = False
 
@@ -316,3 +318,23 @@ def get_heading(language: str, qtype: str) -> str:
     with closing(_connect()) as con:
         r = con.execute("SELECT text FROM headings WHERE language=? AND qtype=?", (language, qtype)).fetchone()
     return r["text"] if r else ""
+
+
+# ---------------------------------------------------------------- question types chosen by hand per chapter
+
+def type_overrides(chapter_ids: list[str]) -> dict[str, list[str]]:
+    if not chapter_ids:
+        return {}
+    q = ",".join("?" * len(chapter_ids))
+    with closing(_connect()) as con:
+        rows = con.execute(f"SELECT chapter_id, types FROM chapter_types WHERE chapter_id IN ({q})", chapter_ids)
+        return {r["chapter_id"]: json.loads(r["types"]) for r in rows}
+
+
+def set_type_override(chapter_id: str, types: list[str] | None) -> None:
+    """Save the question types chosen by hand for a chapter; None goes back to the AI's choice."""
+    with closing(_connect()) as con, con:
+        if types is None:
+            con.execute("DELETE FROM chapter_types WHERE chapter_id=?", (chapter_id,))
+        else:
+            con.execute("INSERT OR REPLACE INTO chapter_types VALUES (?,?)", (chapter_id, json.dumps(types)))

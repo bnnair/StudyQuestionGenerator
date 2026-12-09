@@ -29,15 +29,15 @@ from pathlib import Path
 
 from . import bank, logs
 from .generator import PaperOptions, SectionPlan, build_bank
-from .ingest import _chapter_dir, fingerprint, ingest, load_cached
+from .ingest import ChapterData, _chapter_dir, check_types, fingerprint, ingest, load_cached, needs_types
 from .library import Chapter, Subject, active_group, list_groups, list_subjects
 from .llm import LLM, LLMError
-from .qtypes import default_language, types_for
+from .qtypes import QType, default_language, types_for
 from .settings import APP_DIR, DATA_DIR, SETTINGS_FILE, Settings, load_settings
 
 log = logging.getLogger("qg.worker")
 LOCK_FILE = DATA_DIR / "worker.lock"
-IDLE_RECHECK = 300          # seconds between folder re-checks once everything is done
+IDLE_RECHECK = 60           # seconds between folder re-checks (for new or changed PDFs) once everything is done
 HUB_WAIT = (300, 600)       # when the AI fails 3 times in a row: wait 5–10 minutes, then try again
 PAUSE_BETWEEN_JOBS = 2
 RETRY_DELAYS = [600, 1800, 3600, 4 * 3600]   # after a chapter fails 1, 2, 3, 4+ times
@@ -183,25 +183,46 @@ def library(root: str, term: str = "") -> list[tuple[Subject, Chapter]]:
         return []
     out = []
     for s in list_subjects(r, active_group(groups, term)):
+        overrides = bank.type_overrides([c.id for c in s.chapters])
         for c in s.chapters:
             d = load_cached(c)
             if d and d.ignored_because:      # e.g. a composition or comprehension worksheet
                 _drop_ignored(s, c, d.ignored_because)
                 continue
-            _drop_other_types(s, c)
+            _drop_other_types(s, c, chapter_types(s.name, d, overrides.get(c.id)))
             out.append((s, c))
     return out
 
 
-def _drop_other_types(s: Subject, c: Chapter) -> None:
-    """Remove questions of types the subject no longer uses (e.g. maths banked with the general types
-    before it had its own), and let the writer fill the chapter again with the right ones."""
-    removed = bank.remove_other_types(c.id, {t.key for t in types_for(s.name)})
+def chapter_types(subject: str, data: ChapterData | None, override: list[str] | None = None) -> list[QType]:
+    """The question types used for one PDF: the ones chosen by hand in the app, else the ones the AI chose
+    when it read the PDF, else (not checked yet) all of the subject's types."""
+    every = types_for(subject)
+    if override is not None:
+        chosen = set(override)
+    elif data is not None and data.qtypes:
+        chosen = set(data.qtypes)
+        if data.images:            # whether a picture can be labelled is checked when the diagram is made
+            chosen.add("label_diagram")
+    else:
+        return list(every)
+    return [t for t in every if t.key in chosen] or list(every)
+
+
+def types_by_chapter(subject: str, chapters: list[Chapter]) -> dict[str, list[QType]]:
+    overrides = bank.type_overrides([c.id for c in chapters])
+    return {c.id: chapter_types(subject, load_cached(c), overrides.get(c.id)) for c in chapters}
+
+
+def _drop_other_types(s: Subject, c: Chapter, keep: list[QType]) -> None:
+    """Remove a chapter's questions of types it no longer uses (the subject's list changed, the AI chose
+    the PDF's types, or they were changed by hand), and let the writer fill it again with the right ones."""
+    removed = bank.remove_other_types(c.id, {t.key for t in keep})
     if removed:
         with closing(bank._connect()) as con, con:
             con.execute("UPDATE chapter_status SET depth=0 WHERE chapter_id=?", (c.id,))
-        log.info("%s › %s: removed %d questions of types %s papers do not use; they will be rewritten",
-                 s.name, c.display_name, removed, s.name)
+        log.info("%s › %s: removed %d questions of types this PDF does not use; uses: %s", s.name,
+                 c.display_name, removed, ", ".join(t.label for t in keep))
 
 
 def _drop_ignored(s: Subject, c: Chapter, word: str) -> None:
@@ -234,9 +255,11 @@ def next_job(items: list[tuple[Subject, Chapter]], depth: int) -> tuple[Job | No
         r = states.get(c.id)
         return bool(r and r["fp"] == fps[c.id] and r["retry_after"] > now)
 
-    for s, c in items:                                     # read everything first
-        if not waiting(c) and load_cached(c) is None:
-            return Job(s, c, fps[c.id], 0), done
+    for s, c in items:                 # read everything first (and choose each PDF's question types)
+        if not waiting(c):
+            d = load_cached(c)
+            if d is None or needs_types(d, s.name):
+                return Job(s, c, fps[c.id], 0), done
     for d in range(1, depth + 1):                          # then fill the bank, a level at a time
         for s, c in items:
             if not waiting(c) and level(states.get(c.id), fps[c.id]) < d:
@@ -246,9 +269,8 @@ def next_job(items: list[tuple[Subject, Chapter]], depth: int) -> tuple[Job | No
 
 # ---------------------------------------------------------------- doing a job
 
-def bank_types(subject: str) -> list[SectionPlan]:
-    """Every question type the writer banks for a subject."""
-    return [SectionPlan(t.key, t.key, "", t.count, float(t.marks), t.lines) for t in types_for(subject)]
+def bank_types(types: list[QType]) -> list[SectionPlan]:
+    return [SectionPlan(t.key, t.key, "", t.count, float(t.marks), t.lines) for t in types]
 
 
 def run_job(job: Job, settings: Settings, llm: LLM, done: int, total: int) -> None:
@@ -273,6 +295,12 @@ def run_job(job: Job, settings: Settings, llm: LLM, done: int, total: int) -> No
             # scanned pages or the title could not be read by the AI: read it again later
             (_chapter_dir(c) / "data.json").unlink(missing_ok=True)
             raise LLMError(f"{llm.failures} AI call(s) failed while reading the PDF")
+        _log_types(where, s.name, data)
+    if not data.ignored_because and needs_types(data, s.name):
+        progress("choosing its question types…")
+        log.info("Choosing the question types of %s", where)
+        data = check_types(data, s.name, llm)
+        _log_types(where, s.name, data)
     if data.ignored_because:
         log.info("Ignoring %s: its heading says '%s', so no questions are made from it", where,
                  data.ignored_because)
@@ -288,7 +316,8 @@ def run_job(job: Job, settings: Settings, llm: LLM, done: int, total: int) -> No
                         title=s.name)
     log.info("%s: writing questions (pass %d: up to %d per key point, per type)", where, job.depth, job.depth)
     llm.failures = 0
-    added = build_bank(llm, data, s.name, s.image_files(), bank_types(s.name), settings.bank_max_per_type, opts,
+    types = chapter_types(s.name, data, bank.type_overrides([c.id]).get(c.id))
+    added = build_bank(llm, data, s.name, s.image_files(), bank_types(types), settings.bank_max_per_type, opts,
                        progress, per_point=job.depth)
     log.info("%s: added %s", where, ", ".join(f"{v} {k}" for k, v in added.items() if v) or "nothing (already full)")
     if llm.failures and fails() < 2:
@@ -296,6 +325,16 @@ def run_job(job: Job, settings: Settings, llm: LLM, done: int, total: int) -> No
         raise LLMError(f"{llm.failures} AI call(s) failed while writing questions; the rest will be "
                        "added on the next try")
     _mark(c.id, language, job.fp, depth=job.depth, error="", fails=0, retry_after=0)
+
+
+def _log_types(where: str, subject: str, data: ChapterData) -> None:
+    if data.ignored_because or not data.types_sig:
+        return
+    names = [t.label for t in chapter_types(subject, data)]
+    log.info("%s: question types: %s", where, ", ".join(names) if data.qtypes else "all (the AI chose none)")
+    if data.other_styles:
+        log.info("%s: the PDF also has question styles that are not on the %s list: %s", where, subject,
+                 "; ".join(data.other_styles))
 
 
 def _fail(job: Job, err: Exception) -> None:

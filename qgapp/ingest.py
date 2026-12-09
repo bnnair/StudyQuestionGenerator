@@ -14,6 +14,7 @@ import pymupdf
 
 from .library import Chapter, ignore_word
 from .llm import LLM, LLMError, image_bytes
+from .qtypes import types_for
 from .settings import CACHE_DIR
 
 log = logging.getLogger(__name__)
@@ -47,6 +48,10 @@ class ChapterData:
     pages: list[str]
     images: list[str] = field(default_factory=list)   # file names inside the cache dir
     scanned_pages: list[int] = field(default_factory=list)
+    # question types (keys) the AI found suit this PDF, out of its subject's list; None = all of them
+    qtypes: list[str] | None = None
+    types_sig: str = ""          # the subject's list they were chosen from ("" = not checked yet)
+    other_styles: list[str] = field(default_factory=list)   # styles in the PDF that are not on the list
 
     @property
     def text(self) -> str:
@@ -88,11 +93,63 @@ OCR_PROMPT = ("Transcribe all text on this page exactly, in its original languag
               "description]. Output plain text only.")
 TITLE_SYSTEM = "You catalogue school study material. Reply with JSON only."
 TITLE_PROMPT = """File name: {name}
-Beginning of the document:
+Subject: {subject}
+The document (it may be cut short):
 \"\"\"{text}\"\"\"
 
+Question papers for {subject} can use these question types:
+{types}
+
+Which of them suit THIS document? Choose the types it uses or practises, and the ones its content clearly
+suits (a story or lesson suits questions on the lesson and its words; a grammar worksheet suits grammar
+types, not questions on a story; a sheet of sums suits sums, not word problems unless it has them).
+Also list any question styles the document uses that are NOT covered by the list.
+
 Return JSON: {{"title": "<the chapter / lesson / topic name, in the document's language, e.g. 'Lesson 4 – Transport'>",
-"kind": "<one of: lesson notes, classwork, worksheet, answer key, assessment, syllabus, other>"}}"""
+"kind": "<one of: lesson notes, classwork, worksheet, answer key, assessment, syllabus, other>",
+"types": ["<type key>", ...],
+"other_styles": ["<short name of a style not in the list, e.g. 'Complete the table'>", ...]}}"""
+TYPES_TEXT = 6000      # characters of the PDF the AI sees when choosing its question types
+
+
+def types_sig(subject: str) -> str:
+    return ",".join(t.key for t in types_for(subject))
+
+
+def describe(name: str, subject: str, text: str, llm: LLM) -> dict:
+    """Ask the AI for the chapter's title and kind, and which of the subject's question types suit it."""
+    listing = "\n".join(f"- {t.key}: {t.label}" + (f" ({t.hint})" if t.hint else "") for t in types_for(subject))
+    d = llm.chat_json(TITLE_SYSTEM, TITLE_PROMPT.format(name=name, subject=subject, text=text[:TYPES_TEXT],
+                                                       types=listing), temperature=0)
+    if not isinstance(d, dict):
+        raise LLMError("Unexpected reply shape from the model.")
+    keys = [t.key for t in types_for(subject)]
+    raw = d.get("types") if isinstance(d.get("types"), list) else []
+    picked = {str(x).strip() for x in raw}
+    chosen = [k for k in keys if k in picked]
+    others = d.get("other_styles") if isinstance(d.get("other_styles"), list) else []
+    others = [str(x).strip()[:80] for x in others if str(x).strip()][:8]
+    return {"title": str(d.get("title") or "").strip(), "kind": str(d.get("kind") or "").strip(),
+            "qtypes": chosen or None, "other_styles": others}
+
+
+def save(data: ChapterData) -> None:
+    out = CACHE_DIR / "chapters" / data.id
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "data.json").write_text(json.dumps(asdict(data), ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def needs_types(data: ChapterData, subject: str) -> bool:
+    """True when the PDF's question types have not been chosen from the subject's current list."""
+    return bool("".join(data.pages).strip()) and data.types_sig != types_sig(subject)
+
+
+def check_types(data: ChapterData, subject: str, llm: LLM) -> ChapterData:
+    """Choose the question types of a PDF read earlier (or whose subject's list has changed)."""
+    d = describe(Path(data.source).stem, subject, "\n".join(data.pages).strip(), llm)
+    data.qtypes, data.other_styles, data.types_sig = d["qtypes"], d["other_styles"], types_sig(subject)
+    save(data)
+    return data
 
 
 def _extract_images(doc: pymupdf.Document, out: Path) -> list[str]:
@@ -158,22 +215,22 @@ def ingest(ch: Chapter, llm: LLM | None, progress: Progress = _noop) -> ChapterD
     images = _extract_images(doc, out)
     doc.close()
 
-    title, kind = ch.display_name, ""
+    title, kind, found = ch.display_name, "", {}
     joined = "\n".join(pages).strip()
     if llm is not None and joined:
-        progress(f"{ch.display_name}: naming the chapter")
+        progress(f"{ch.display_name}: naming the chapter and choosing its question types")
         try:
-            d = llm.chat_json(TITLE_SYSTEM, TITLE_PROMPT.format(name=ch.display_name, text=joined[:2500]),
-                              temperature=0)
-            if isinstance(d, dict):
-                title = str(d.get("title") or title).strip()
-                kind = str(d.get("kind") or "").strip()
+            found = describe(ch.display_name, ch.subject, joined, llm)
+            title, kind = found["title"] or title, found["kind"]
         except LLMError as e:
-            log.warning("Could not get the chapter title of %s: %s", ch.path.name, e)
+            log.warning("Could not get the title and question types of %s: %s", ch.path.name, e)
 
     data = ChapterData(id=ch.id, source=str(ch.path), fingerprint=fingerprint(ch.path), title=title,
                        kind=kind, pages=pages, images=images, scanned_pages=scanned)
-    (out / "data.json").write_text(json.dumps(asdict(data), ensure_ascii=False, indent=1), encoding="utf-8")
+    if found:
+        data.qtypes, data.other_styles = found["qtypes"], found["other_styles"]
+        data.types_sig = types_sig(ch.subject)
+    save(data)
     return data
 
 

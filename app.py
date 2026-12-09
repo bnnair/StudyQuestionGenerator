@@ -259,6 +259,9 @@ def chapter_rows(subject: Subject, chapters: list[Chapter], language: str) -> li
     w = worker.get_state()
     goal = max(1, int(settings.bank_per_point))
     by_writer = language == default_language(subject.name)
+    every = len(types_for(subject.name))
+    types = worker.types_by_chapter(subject.name, chapters)
+    by_hand = bank.type_overrides([c.id for c in chapters])
     rows = []
     for c in chapters:
         d, s, row = load_cached(c), summ[c.id], states.get(c.id)
@@ -280,8 +283,13 @@ def chapter_rows(subject: Subject, chapters: list[Chapter], language: str) -> li
             status = "🟢 Ready · more coming" + (" (retrying later)" if err else "")
         pts = cached_key_points([d], language, is_math(subject.name)) if d else None
         tested = len({n for n in s["kp"] if pts and 1 <= n <= len(pts)})
+        if d is None or (not d.types_sig and c.id not in by_hand):
+            kinds = "not chosen yet"
+        else:
+            kinds = ("✋ " if c.id in by_hand else "") + (f"{len(types[c.id])} of {every}"
+                                                         if len(types[c.id]) < every else f"all {every}")
         rows.append({"Chapter": c.display_name, "Title inside the PDF": d.title if d else "",
-                     "Status": status, "Questions": s["n"],
+                     "Status": status, "Question types": kinds, "Questions": s["n"],
                      "Key points tested": f"{tested}/{len(pts)}" if pts and s["n"] else ""})
     return rows
 
@@ -330,9 +338,14 @@ def read_chapters(chs: list[Chapter]) -> list[ChapterData]:
     return out
 
 
-def default_sections(subject: str) -> list[dict]:
-    return [{"Include": t.on, "Question type": t.label, "Heading (optional)": "", "How many": t.count,
-             "Marks each": float(t.marks), "Lines / rows / parts": t.lines} for t in types_for(subject)]
+def default_sections(subject: str, usable: set[str] | None = None) -> list[dict]:
+    """The subject's question types; with `usable`, ticks only those the selected chapters use."""
+    every = types_for(subject)
+    on = {t.key for t in every if t.on and (usable is None or t.key in usable)}
+    if not on and usable:
+        on = set(usable)
+    return [{"Include": t.key in on, "Question type": t.label, "Heading (optional)": "", "How many": t.count,
+             "Marks each": float(t.marks), "Lines / rows / parts": t.lines} for t in every]
 
 
 def build_plans(rows: list[dict], subject: str) -> tuple[list[SectionPlan], list[str]]:
@@ -378,6 +391,10 @@ def subject_page(subject: Subject) -> None:
     kinds = subject_of(subject.name)
     st.caption(f"**Question types{'' if kinds.key == 'general' else ' for ' + subject.name}:** "
                + " · ".join(t.label for t in kinds.types))
+    noticed = sorted({x for c in subject.chapters if (d := load_cached(c)) for x in d.other_styles})
+    if noticed:
+        st.caption("The AI also noticed these question styles in the PDFs, which are not on the list yet: "
+                   + "; ".join(noticed[:12]))
     if subject.ignored:
         st.caption(f"Not used ({' / '.join(IGNORE_WORDS)}): " + ", ".join(subject.ignored))
 
@@ -416,9 +433,12 @@ def subject_page(subject: Subject) -> None:
     language = c_.selectbox("Language", langs, index=langs.index(default_language(subject.name)),
                             key=f"lang_{subject.name}")
 
-    st.markdown("**Sections**: tick the ones you want and set how many.")
+    usable = {t.key for ts in worker.types_by_chapter(subject.name, selected).values() for t in ts}
+    st.markdown("**Sections**: tick the ones you want and set how many. The ones the selected chapter(s) "
+                "use are ticked.")
     table = st.data_editor(
-        default_sections(subject.name), key=f"sections_editor_{subject_of(subject.name).key}",
+        default_sections(subject.name, usable),
+        key=f"sections_editor_{subject_of(subject.name).key}_{abs(hash(tuple(sorted(usable))))}",
         num_rows="dynamic", hide_index=True, width="stretch",
         column_config={
             "Include": st.column_config.CheckboxColumn(width="small"),
@@ -470,6 +490,40 @@ def subject_page(subject: Subject) -> None:
         o3, o4 = st.columns(2)
         hide_labels = o3.checkbox("Hide printed labels on diagrams", True)
         word_bank = o4.checkbox("Word bank for diagrams", True)
+
+        st.markdown("**Question types for this PDF**")
+        if len(selected) == 1:
+            ch = selected[0]
+            every = types_for(subject.name)
+            label = {t.key: t.label for t in every}
+            mine = worker.types_by_chapter(subject.name, [ch])[ch.id]
+            hand = bank.type_overrides([ch.id]).get(ch.id)
+            d = load_cached(ch)
+            st.caption("Chosen by hand." if hand is not None else
+                       "Chosen by the AI when it read the PDF." if d and d.types_sig else
+                       "Not chosen yet: the writer will ask the AI soon. Until then all types are used.")
+            if d and d.other_styles:
+                st.caption("The PDF also has styles that are not on the list: " + "; ".join(d.other_styles))
+            pick = st.multiselect("Question types written for this PDF", [t.key for t in every],
+                                  default=[t.key for t in mine], format_func=label.get, key=f"types_{ch.id}")
+            t1, t2 = st.columns(2)
+            if t1.button("💾 Save these types", disabled=not pick or set(pick) == {t.key for t in mine},
+                         width="stretch"):
+                bank.set_type_override(ch.id, pick)
+                worker.reset_chapters([ch.id])
+                worker.queue_add([ch.id])
+                log.info("Question types of %s › %s set by hand: %s", subject.name, ch.display_name,
+                         ", ".join(label[k] for k in pick))
+                st.toast("Saved. The writer removes the other types and writes any new ones next.", icon="💾")
+                st.rerun()
+            if t2.button("↩️ Use the AI's choice", disabled=hand is None, width="stretch"):
+                bank.set_type_override(ch.id, None)
+                worker.reset_chapters([ch.id])
+                worker.queue_add([ch.id])
+                log.info("Question types of %s › %s back to the AI's choice", subject.name, ch.display_name)
+                st.rerun()
+        else:
+            st.caption("Select a single chapter to see or change the question types written for it.")
 
         st.markdown("**Question bank for the selected chapter(s)**")
         k1, k2 = st.columns(2)
